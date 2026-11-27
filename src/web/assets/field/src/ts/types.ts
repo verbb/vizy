@@ -361,6 +361,10 @@ export interface FieldMetadata {
     wrapperId: string;
     /** Present for grandfathered Matrix placements when an anchor is resolved. */
     matrixAnchorUid?: string;
+    /** Whether a Matrix placement has rows, so a copy can skip it while it's hidden. */
+    matrixHasRows?: boolean;
+    /** Whether the author can edit a Matrix placement. Craft renders it without row inputs when not. */
+    matrixEditable?: boolean;
 }
 
 export type FieldLayoutElementMap = Record<string, string[]>;

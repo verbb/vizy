@@ -1,8 +1,9 @@
 import { Extension, Node } from '@tiptap/core';
 import { Slice, type ContentMatch, type Schema } from '@tiptap/pm/model';
-import { Plugin } from '@tiptap/pm/state';
+import { Plugin, PluginKey, type SelectionBookmark } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { regenerateAuthoredUids, type IdentitySchema } from '../identity';
+import { MatrixCopyError } from '../matrix-copy';
 import { sanitizeSemanticNodes } from '../semantic/sanitize';
 import type { CanonicalNode } from '../types';
 
@@ -391,10 +392,24 @@ function assertInsertableBlockTypes(slice: OpaqueSliceJson, insertable: Readonly
     slice.content.forEach((node, index) => walk(node, `$clipboard.content[${index}]`));
 }
 
+/**
+ * Where each paste that's waiting for its Blocks' fields will go. The positions
+ * are mapped through every edit made while the render is in flight.
+ */
+type PendingPastes = ReadonlyMap<number, SelectionBookmark>;
+const pendingPasteKey = new PluginKey<PendingPastes>('vizyPendingPastes');
+let nextPendingPaste = 1;
+
 export const OpaqueClipboard = Extension.create<{
     schemaIdentity: IdentitySchema;
     insertableBlockTypeUids: string[];
     beforeCopy?: () => void;
+    captureForCopy?: <T>(input: T) => T;
+    /**
+     * Renders pasted Blocks' fields before insertion and resolves to a discard for
+     * a refused insert. Returns nothing when there's nothing to render.
+     */
+    prefetchPasted?: (slice: OpaqueSliceJson) => Promise<(() => void) | void> | undefined;
 }>({
     name: 'opaqueClipboard',
     addOptions: () => ({ schemaIdentity: {}, insertableBlockTypeUids: [] }),
@@ -402,6 +417,8 @@ export const OpaqueClipboard = Extension.create<{
         const schemaIdentity = this.options.schemaIdentity;
         const insertableBlockTypes = new Set(this.options.insertableBlockTypeUids);
         const beforeCopy = this.options.beforeCopy;
+        const captureForCopy = this.options.captureForCopy;
+        const prefetchPasted = this.options.prefetchPasted;
         const copySelection = (view: EditorView, event: ClipboardEvent, cut: boolean): boolean => {
             const clipboard = event.clipboardData;
             let slice = view.state.selection.content().toJSON();
@@ -425,6 +442,9 @@ export const OpaqueClipboard = Extension.create<{
                 inspection = privateSliceContent(slice);
                 if (!inspection.containsPrivate) return false;
                 if (inspection.containsOpaque) return rejectOpaqueClipboard();
+                // Saved Matrix rows aren't in a Block's attrs. Without them a
+                // paste saves an empty Matrix, and a cut deletes the rows.
+                if (captureForCopy) slice = captureForCopy(slice);
                 const encoded = JSON.stringify(slice);
                 // A cut must remain pasteable before its source is removed.
                 if (cut) {
@@ -438,7 +458,9 @@ export const OpaqueClipboard = Extension.create<{
                 view.dom.dispatchEvent(new CustomEvent('vizy-clipboard-rejected', {
                     bubbles: true,
                     detail: {
-                        code: error instanceof TransportIntegrityError ? error.code : 'fieldCaptureFailed',
+                        code: error instanceof TransportIntegrityError || error instanceof MatrixCopyError
+                            ? error.code
+                            : 'fieldCaptureFailed',
                         operation: cut ? 'cut' : 'copy',
                     },
                 }));
@@ -462,7 +484,21 @@ export const OpaqueClipboard = Extension.create<{
             }
             return true;
         };
-        return [new Plugin({
+        return [new Plugin<PendingPastes>({
+            key: pendingPasteKey,
+            state: {
+                init: () => new Map(),
+                apply(tr, pending) {
+                    const change = tr.getMeta(pendingPasteKey) as { add?: [number, SelectionBookmark]; remove?: number } | undefined;
+                    if (!change && (!tr.docChanged || !pending.size)) return pending;
+                    const next = new Map<number, SelectionBookmark>();
+                    for (const [id, bookmark] of pending) {
+                        if (id !== change?.remove) next.set(id, tr.docChanged ? bookmark.map(tr.mapping) : bookmark);
+                    }
+                    if (change?.add) next.set(...change.add);
+                    return next;
+                },
+            },
             props: {
                 handleDOMEvents: {
                     copy: (view, event) => copySelection(view, event, false),
@@ -471,21 +507,7 @@ export const OpaqueClipboard = Extension.create<{
                         const encoded = event.clipboardData?.getData(OPAQUE_CLIPBOARD_MIME);
                         if (!encoded) return false;
                         event.preventDefault();
-                        try {
-                            const parsed = JSON.parse(encoded);
-                            if (privateSliceContent(parsed).containsOpaque) {
-                                throw new TransportIntegrityError('opaqueClipboardUnsupported', '$clipboard');
-                            }
-                            const validated = validateOpaqueSlice(parsed);
-                            assertInsertableBlockTypes(validated, insertableBlockTypes);
-                            const json = regenerateAuthoredUids(validated, undefined, schemaIdentity);
-                            const slice = Slice.fromJSON(view.state.schema, json);
-                            const before = view.state.doc;
-                            view.dispatch(view.state.tr.replaceSelection(slice).scrollIntoView());
-                            if (view.state.doc.eq(before)) {
-                                throw new TransportIntegrityError('policyRejected', '$clipboard');
-                            }
-                        } catch (error) {
+                        const reject = (error: unknown): void => {
                             // A malformed private payload is consumed without mutation.
                             view.dom.dispatchEvent(new CustomEvent('vizy-clipboard-rejected', {
                                 bubbles: true,
@@ -496,7 +518,71 @@ export const OpaqueClipboard = Extension.create<{
                                     operation: 'paste',
                                 },
                             }));
+                        };
+                        let json: OpaqueSliceJson;
+                        try {
+                            const parsed = JSON.parse(encoded);
+                            if (privateSliceContent(parsed).containsOpaque) {
+                                throw new TransportIntegrityError('opaqueClipboardUnsupported', '$clipboard');
+                            }
+                            const validated = validateOpaqueSlice(parsed);
+                            assertInsertableBlockTypes(validated, insertableBlockTypes);
+                            json = regenerateAuthoredUids(validated, undefined, schemaIdentity);
+                        } catch (error) {
+                            reject(error);
+                            return true;
                         }
+                        const insert = (discard?: (() => void) | void, pendingId?: number): void => {
+                            try {
+                                const slice = Slice.fromJSON(view.state.schema, json);
+                                const before = view.state.doc;
+                                let tr = view.state.tr;
+                                if (pendingId !== undefined) {
+                                    // Paste where the author pasted, not where the selection is now.
+                                    const bookmark = pendingPasteKey.getState(view.state)?.get(pendingId);
+                                    tr = tr.setMeta(pendingPasteKey, { remove: pendingId });
+                                    if (bookmark) tr = tr.setSelection(bookmark.resolve(tr.doc));
+                                }
+                                view.dispatch(tr.replaceSelection(slice).scrollIntoView());
+                                if (view.state.doc.eq(before)) {
+                                    throw new TransportIntegrityError('policyRejected', '$clipboard');
+                                }
+                            } catch (error) {
+                                if (pendingId !== undefined && pendingPasteKey.getState(view.state)?.has(pendingId)) {
+                                    view.dispatch(view.state.tr.setMeta(pendingPasteKey, { remove: pendingId }).setMeta('addToHistory', false));
+                                }
+                                discard?.();
+                                reject(error);
+                            }
+                        };
+                        // As Duplicate does, render the pasted Blocks' fields before they're
+                        // inserted. Otherwise an autosave can save their copied Matrix rows
+                        // before the row editors exist, leaving those editors with tokens for
+                        // unsaved rows that every later save rejects.
+                        let prefetching: Promise<(() => void) | void> | undefined;
+                        try {
+                            prefetching = prefetchPasted?.(json);
+                        } catch {
+                            // Still paste. open() renders the fields after insertion.
+                            prefetching = undefined;
+                        }
+                        if (!prefetching) {
+                            insert();
+                            return true;
+                        }
+                        const pendingId = nextPendingPaste++;
+                        view.dispatch(view.state.tr
+                            .setMeta(pendingPasteKey, { add: [pendingId, view.state.selection.getBookmark()] })
+                            .setMeta('addToHistory', false));
+                        void prefetching
+                            .catch(() => undefined)
+                            .then((discard) => {
+                                if (view.isDestroyed) {
+                                    discard?.();
+                                    return;
+                                }
+                                insert(discard, pendingId);
+                            });
                         return true;
                     },
                 },

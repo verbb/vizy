@@ -2,6 +2,7 @@ import type { Editor } from '@tiptap/core';
 import type { Node as ProseMirrorNode } from '@tiptap/pm/model';
 import { Fragment, Slice } from '@tiptap/pm/model';
 import { recursiveRegenerateAuthoredUids } from '../identity';
+import { MatrixCopyError } from '../matrix-copy';
 import type { CanonicalNode, EditorManifest } from '../types';
 import type { InsertionRegistry } from '../insertion/types';
 import type { FieldLayoutDestination } from '../FieldLayoutLoader';
@@ -120,6 +121,8 @@ export interface DuplicateBlockOptions {
     animateInsert?: (blockUid: string) => void;
     /** Capture mounted Craft field values into TipTap before snapshotting. */
     flushMountedFields?: () => void;
+    /** Add saved Matrix rows to the snapshot. Throws when they can't be copied. */
+    captureForCopy?: <T>(input: T) => T;
 }
 
 /**
@@ -145,7 +148,20 @@ export async function duplicateBlock(
         const maxBlocks = options.manifest.field.maxBlocks;
         if (maxBlocks !== null && rootBlockCount(editor) >= maxBlocks) return false;
     }
-    const json = found.node.toJSON() as CanonicalNode;
+    let json = found.node.toJSON() as CanonicalNode;
+    try {
+        json = options?.captureForCopy?.(json) ?? json;
+    } catch (error) {
+        // Without its rows, the duplicate would save with an empty Matrix.
+        editor.view.dom.dispatchEvent(new CustomEvent('vizy-clipboard-rejected', {
+            bubbles: true,
+            detail: {
+                code: error instanceof MatrixCopyError ? error.code : 'fieldCaptureFailed',
+                operation: 'duplicate',
+            },
+        }));
+        return false;
+    }
     const copy = recursiveRegenerateAuthoredUids(json, undefined, options?.manifest.blockTypes);
     const rootUid = String((copy.attrs as { blockUid?: string } | undefined)?.blockUid ?? '');
     if (!rootUid) return false;
@@ -189,6 +205,8 @@ export async function duplicateBlock(
         return false;
     }
     (options?.animateInsert ?? playBlockInsertAnimation)(rootUid);
+    // Clears a notice left by an earlier refused Duplicate.
+    editor.view.dom.dispatchEvent(new CustomEvent('vizy-block-duplicated', { bubbles: true }));
     return true;
 }
 

@@ -117,6 +117,8 @@ export function createEditorExtensions(
             schemaIdentity: manifest.blockTypes,
             insertableBlockTypeUids: manifest.field.insertableBlockTypeUids,
             beforeCopy: () => services().flushMountedFields?.(),
+            captureForCopy: <T>(input: T): T => services().captureForCopy?.(input) ?? input,
+            prefetchPasted: (slice) => services().prefetchPastedBlocks?.(slice),
         }),
         CopyIdentity.configure({ schemaIdentity: manifest.blockTypes }),
         createBlockMoveDropExtension(manifest),

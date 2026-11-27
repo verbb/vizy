@@ -52,11 +52,13 @@ final class FieldLayoutForms extends Component
         if (!is_object($blockObject)) {
             return $this->_fail('invalidBlock');
         }
+
         $blockHash = $this->blockHash($blockObject);
 
         if (!hash_equals($blockHash, (string)($item->blockHash ?? ''))) {
             return $this->_fail('staleBlockHash');
         }
+
         $destination = Json::decode(Json::encode($item->destination ?? null));
 
         if (!is_array($destination)) {
@@ -89,16 +91,19 @@ final class FieldLayoutForms extends Component
         if (!is_object($blockObject)) {
             return $this->_fail('invalidBlock');
         }
+
         $blockHash = $this->blockHash($blockObject);
 
         if (!hash_equals($blockHash, (string)($item->blockHash ?? ''))) {
             return $this->_fail('staleBlockHash');
         }
+
         $destination = Json::decode(Json::encode($item->destination ?? null));
 
         if (!is_array($destination)) {
             return $this->_fail('invalidDestination');
         }
+
         $visibleElements = $this->_elementUidMap($item->visibleElements ?? null);
         $staticElements = $this->_elementUidMap($item->staticElements ?? null);
 
@@ -184,6 +189,7 @@ final class FieldLayoutForms extends Component
         if (!is_array($blockJson)) {
             return $this->_fail('invalidBlock');
         }
+
         $attrs = $blockJson['attrs'] ?? null;
 
         if (
@@ -209,6 +215,7 @@ final class FieldLayoutForms extends Component
         if (!$blockType || !$this->_destinationAllows($field, $blockType->uid, $destination)) {
             return $this->_fail('unknownBlockType');
         }
+
         $layout = $blockType->getFieldLayout();
 
         if (!$layout || !$layout->uid) {
@@ -288,6 +295,8 @@ final class FieldLayoutForms extends Component
                 ]);
             }
 
+            $matrixHasRows = false;
+
             if ($craftField instanceof Matrix) {
                 // Redisplay submitted values after failed validation. Loading
                 // the saved anchor alone would silently replace the user's edits.
@@ -297,8 +306,13 @@ final class FieldLayoutForms extends Component
                         $attrs['fieldSlots'][$placement->uid],
                         $anchor ?? $block,
                     ));
+                    $slot = $attrs['fieldSlots'][$placement->uid];
+                    $slot = is_string($slot) ? Json::decodeIfJson($slot) : $slot;
+                    $matrixHasRows = is_array($slot) && !empty($slot['entries'] ?? null);
                 } elseif ($anchor) {
-                    $block->setFieldValue($craftField->handle, MatrixHelper::nestedEntryQuery($craftField, $anchor));
+                    $rows = MatrixHelper::nestedEntryQuery($craftField, $anchor);
+                    $block->setFieldValue($craftField->handle, $rows);
+                    $matrixHasRows = $rows->all() !== [];
                 }
             } elseif (array_key_exists($placement->uid, $attrs['fieldSlots'])) {
                 $block->setFieldValue(
@@ -310,6 +324,7 @@ final class FieldLayoutForms extends Component
                     ),
                 );
             }
+
             $wrapperId = Html::id("{$namespace}[fields][{$craftField->handle}]") . '-field';
             $placementMeta = [
                 'fieldLayoutElementUid' => $placement->uid,
@@ -323,7 +338,25 @@ final class FieldLayoutForms extends Component
             if ($craftField instanceof Matrix && is_string($anchorUid)) {
                 $placementMeta['matrixAnchorUid'] = $anchorUid;
             }
+
+            if ($craftField instanceof Matrix) {
+                // A copy reads rows from the widget, so it needs to know whether a
+                // field hidden by its conditions has any rows it can't read.
+                $placementMeta['matrixHasRows'] = $matrixHasRows;
+            }
+
             $placements[] = $placementMeta;
+        }
+
+        // Craft renders a Matrix field the author can't edit without its row
+        // inputs, so a copy can't read its rows. Judged once every value is set,
+        // as Craft's form does.
+        foreach ($layout->getCustomFieldElements() as $placement) {
+            foreach ($placements as $index => $placementMeta) {
+                if ($placementMeta['fieldLayoutElementUid'] === $placement->uid && array_key_exists('matrixHasRows', $placementMeta)) {
+                    $placements[$index]['matrixEditable'] = $placement->editable($block);
+                }
+            }
         }
 
         $view = Craft::$app->getView();
@@ -350,6 +383,7 @@ final class FieldLayoutForms extends Component
             $view->startJsBuffer();
             $view->startScriptBuffer();
         }
+
         // Carry the signed ancestry through both initial and AJAX rendering.
         // Each hosted field appends its own placement before issuing a context.
         $previousDepth = HostedVizy::renderingDepth();
@@ -389,6 +423,7 @@ final class FieldLayoutForms extends Component
                     'Vizy Block FieldLayout render failed: ' . $exception->getMessage(),
                     __METHOD__,
                 );
+
                 return $this->_fail('fieldLayoutRenderFailed', [
                     'blockUid' => $attrs['blockUid'],
                     'detail' => $exception->getMessage(),
@@ -428,6 +463,7 @@ final class FieldLayoutForms extends Component
                 if (!$tab->getUid()) {
                     continue;
                 }
+
                 $elements = [];
 
                 foreach ($tab->elements as [$layoutElement, $conditional, $elementHtml, $static]) {
@@ -443,16 +479,19 @@ final class FieldLayoutForms extends Component
                         foreach ($placements as $placement) {
                             if ($placement['fieldLayoutElementUid'] === $layoutElement->uid) {
                                 $elementHtml = $this->_decoratePlacementHtml($elementHtml, $placement);
+
                                 break;
                             }
                         }
                     }
+
                     $elements[] = [
                         'uid' => $layoutElement->uid,
                         'html' => $elementHtml,
                         'static' => $static,
                     ];
                 }
+
                 $missingElements[] = [
                     'uid' => $tab->getUid(),
                     'id' => $view->namespaceInputId($tab->getId(), $namespace),
@@ -523,12 +562,16 @@ final class FieldLayoutForms extends Component
                         MatrixHelper::bindToLayout($field);
                     }
                 }
+
                 $elements[] = $renderElement;
             }
+
             $renderTab->setElements($elements);
             $tabs[] = $renderTab;
         }
+
         $renderLayout->setTabs($tabs);
+
         return $renderLayout;
     }
 
@@ -596,18 +639,21 @@ final class FieldLayoutForms extends Component
         if (!is_array($value)) {
             return null;
         }
+
         $map = [];
 
         foreach ($value as $tabUid => $elementUids) {
             if (!is_string($tabUid) || !is_array($elementUids)) {
                 return null;
             }
+
             $map[$tabUid] = [];
 
             foreach ($elementUids as $elementUid) {
                 if (!is_string($elementUid)) {
                     return null;
                 }
+
                 $map[$tabUid][] = $elementUid;
             }
         }
@@ -668,6 +714,7 @@ final class FieldLayoutForms extends Component
         if (!is_array($destination) || !is_string($destination['kind'] ?? null)) {
             return false;
         }
+
         return match ($destination['kind']) {
             'root' => true,
             default => false,
@@ -679,6 +726,7 @@ final class FieldLayoutForms extends Component
         if ($destination['kind'] === 'root') {
             return in_array($blockTypeUid, $field->getAllowedBlockTypeUids(), true);
         }
+
         // Content Area destinations retired; Hosted nesting authorizes via field layout mounts.
         return false;
     }
@@ -755,6 +803,7 @@ final class FieldLayoutForms extends Component
         if ($value instanceof \stdClass) {
             $properties = get_object_vars($value);
             ksort($properties, SORT_STRING);
+
             return (object)array_map($this->_normalizeForHash(...), $properties);
         }
 
@@ -762,8 +811,10 @@ final class FieldLayoutForms extends Component
             if (!array_is_list($value)) {
                 ksort($value, SORT_STRING);
             }
+
             return array_map($this->_normalizeForHash(...), $value);
         }
+
         return $value;
     }
 }

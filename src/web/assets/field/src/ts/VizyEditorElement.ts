@@ -55,7 +55,8 @@ import {
     resolveEditorBody,
 } from './editor-field-focus';
 import { playBlockInsertAnimation } from './blocks/block-insert-animation';
-import { duplicateBlock } from './blocks/actions';
+import { collectMountableBlockPrefetch, duplicateBlock } from './blocks/actions';
+import { captureAnchoredMatrixSlots, readMatrixForCopy, type HostedAncestor } from './matrix-copy';
 import { paintFieldBootFailure } from './field-boot-failure';
 import { syncBlockStructuralActions, transactionChangesBlockStructure } from './extensions';
 import { BLOCK_INSERT_KINDS } from './insertion/kinds';
@@ -695,11 +696,27 @@ export class VizyEditorElement extends HTMLElement {
                 placementAttemptsExceeded: 'This selection is too complex to copy or paste safely. Split it into a smaller selection and try again.',
                 blockTypeNotInsertable: 'This content contains a Block type that is not available in this field.',
                 fieldCaptureFailed: 'Vizy could not read every Block field, so the content was not copied or cut.',
+                matrixFieldsNotLoaded: 'A Block’s fields haven’t loaded yet, so the content was not copied or cut. Try again once they’ve loaded.',
+                matrixHiddenField: 'A Block has a hidden Matrix field with entries, so the content was not copied or cut. Show the field, then try again.',
+                matrixHiddenHostedField: 'A Block has a hidden field with Blocks that have Matrix fields, so the content was not copied or cut. Show the field, then try again.',
+                matrixNestedContent: 'A Block’s Matrix entries hold nested entries, or Blocks with Matrix fields of their own, so the content was not copied or cut.',
+                matrixReadOnlyField: 'A Block has a Matrix field with entries you can’t edit, so the content was not copied or cut.',
                 opaqueClipboardUnsupported: 'This preserved content cannot be copied or cut because this editor does not understand its original type. It will remain unchanged when you save.',
                 policyRejected: 'This content cannot be inserted or removed because it would break this field’s Block limits.',
                 invalidPrivateSlice: 'Vizy could not paste this content because its private clipboard data is invalid or incompatible.',
                 wordRevisionsPlainText: 'Resolve tracked changes in Word before pasting into a plain-text field. Word’s plain text can include deleted revisions.',
             };
+            if (operation === 'duplicate') {
+                // A Duplicate always concerns one Block, and isn't a copy or cut.
+                Object.assign(messages, {
+                    fieldCaptureFailed: 'Vizy could not read every field of this Block, so it was not duplicated.',
+                    matrixFieldsNotLoaded: 'This Block’s fields haven’t loaded yet, so it was not duplicated. Try again once they’ve loaded.',
+                    matrixHiddenField: 'This Block has a hidden Matrix field with entries, so it was not duplicated. Show the field, then try again.',
+                    matrixHiddenHostedField: 'This Block has a hidden field with Blocks that have Matrix fields, so it was not duplicated. Show the field, then try again.',
+                    matrixNestedContent: 'This Block’s Matrix entries hold nested entries, or Blocks with Matrix fields of their own, so it was not duplicated.',
+                    matrixReadOnlyField: 'This Block has a Matrix field with entries you can’t edit, so it was not duplicated.',
+                });
+            }
             const fallback = operation === 'paste'
                 ? 'Vizy could not paste this content.'
                 : `Vizy could not ${operation} this content.`;
@@ -726,12 +743,14 @@ export class VizyEditorElement extends HTMLElement {
             this.#clipboardNotice.hidden = false;
         }) as EventListener;
         this.addEventListener('copy', clearClipboardNotice, true);
+        this.addEventListener('vizy-block-duplicated', clearClipboardNotice);
         this.addEventListener('cut', clearClipboardNotice, true);
         this.addEventListener('paste', clearClipboardNotice, true);
         this.addEventListener('vizy-clipboard-rejected', onClipboardRejected);
         this.addEventListener('vizy-clipboard-warning', onClipboardWarning);
         this.#disposals.push(() => {
             this.removeEventListener('copy', clearClipboardNotice, true);
+            this.removeEventListener('vizy-block-duplicated', clearClipboardNotice);
             this.removeEventListener('cut', clearClipboardNotice, true);
             this.removeEventListener('paste', clearClipboardNotice, true);
             this.removeEventListener('vizy-clipboard-rejected', onClipboardRejected);
@@ -756,12 +775,24 @@ export class VizyEditorElement extends HTMLElement {
             refreshSummaries: () => this.#refreshSummaries(),
             blockRevision: (uid: string) => this.#blockRevisions.get(uid) ?? 0,
             flushMountedFields: () => this.#flushMountedFields(),
+            captureForCopy: <T>(input: T): T => this.#captureForCopy(input),
+            prefetchPastedBlocks: (slice: unknown) => {
+                const loader = this.#loader;
+                if (!loader || !slice || typeof slice !== 'object') return undefined;
+                const items = collectMountableBlockPrefetch(slice as Record<string, unknown>, { kind: 'root' }, manifest)
+                    .map((item) => ({ ...item, documentRevision: this.#revision }));
+                if (!items.length) return undefined;
+                const discard = () => loader.discardPrefetchedBlocks(items.map((item) => item.blockUid));
+                // A failed render still pastes. open() renders the fields after NodeView construction.
+                return loader.prefetchNewBlocks(items).then(() => discard, () => discard);
+            },
             duplicateBlock: async (uid: string) => {
                 if (!this.#editor) return false;
                 return duplicateBlock(this.#editor, uid, {
                     manifest,
                     documentRevision: () => this.#revision,
                     flushMountedFields: () => this.#flushMountedFields(),
+                    captureForCopy: <T>(input: T): T => this.#captureForCopy(input),
                     prefetchNewBlocks: async (items) => {
                         if (!this.#loader) return;
                         await this.#loader.prefetchNewBlocks(items);
@@ -1359,6 +1390,36 @@ export class VizyEditorElement extends HTMLElement {
         for (const { record, uid, value } of captures) {
             record.capturedValues.set(uid, value);
         }
+    }
+
+    /**
+     * A saved Block's Matrix rows live on its MatrixAnchor, and a copy can't keep
+     * that anchor, so copies take untouched rows from the mounted widget instead.
+     */
+    #captureForCopy<T>(input: T): T {
+        if (!this.#bootstrap) return input;
+        return captureAnchoredMatrixSlots(
+            input,
+            this.#bootstrap.manifest.blockTypes,
+            (blockUid, placementUid, context) => this.#readMatrixForCopy(blockUid, placementUid, context.ancestors, context.flushed),
+        );
+    }
+
+    #readMatrixForCopy(
+        blockUid: string,
+        placementUid: string,
+        ancestors: readonly HostedAncestor[],
+        flushed: boolean,
+    ): JsonValue | undefined {
+        return readMatrixForCopy<VizyEditorElement>(this, {
+            record: (editor, uid) => editor.#hosts.get(uid),
+            wrapper: (editor, record, wrapperId) => editor.#findWrapper(record, wrapperId),
+            // The first editor in a hosted placement's wrapper is that field's own.
+            nestedEditor: (wrapper) => {
+                const nested = wrapper.querySelector('vizy-editor');
+                return nested instanceof VizyEditorElement ? nested : null;
+            },
+        }, blockUid, placementUid, ancestors, flushed);
     }
 
     #acceptHostIdentities(): void {

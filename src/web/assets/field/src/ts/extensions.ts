@@ -47,6 +47,10 @@ export interface NodeViewServices {
     duplicateBlock(blockUid: string): Promise<boolean>;
     /** Capture live Craft controls before copying or changing Block structure. */
     flushMountedFields?: () => void;
+    /** Add saved Matrix rows to a copy's snapshot. Throws when they can't be copied. */
+    captureForCopy?: <T>(input: T) => T;
+    /** Render pasted Blocks' fields before insertion. Returns nothing when none have fields. */
+    prefetchPastedBlocks?: (slice: unknown) => Promise<(() => void) | void> | undefined;
     /**
      * Block ⋯ "Add Block above": one allowed type inserts immediately; several
      * opens the shared insertion list anchored on `invoker`.

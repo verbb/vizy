@@ -14,7 +14,7 @@ const AUTHORED_UID_ATTRS = new Set([
     'footnoteUid',
 ]);
 
-function isHostedEnvelope(value: unknown): value is CanonicalNode {
+export function isHostedEnvelope(value: unknown): value is CanonicalNode {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
     const doc = value as Record<string, unknown>;
     return doc.type === 'doc'
@@ -23,7 +23,7 @@ function isHostedEnvelope(value: unknown): value is CanonicalNode {
         && Array.isArray(doc.content);
 }
 
-function isMatrixCraft5Payload(value: unknown): value is { entries: Record<string, unknown>; sortOrder?: unknown[] } {
+export function isMatrixCraft5Payload(value: unknown): value is { entries: Record<string, unknown>; sortOrder?: unknown[] } {
     return !!value
         && typeof value === 'object'
         && !Array.isArray(value)
