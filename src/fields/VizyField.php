@@ -9,6 +9,7 @@ use verbb\vizy\deprecations\VizyFieldPurifierDeprecations;
 use verbb\vizy\document\VizyDocument as CanonicalVizyDocument;
 use verbb\vizy\elements\Block;
 use verbb\vizy\gql\types\VizyDocumentType;
+use verbb\vizy\helpers\BlockFieldEditability;
 use verbb\vizy\helpers\FieldImageOptions;
 use verbb\vizy\helpers\FieldImagePreviews;
 use verbb\vizy\helpers\FieldLinkOptions;
@@ -445,6 +446,18 @@ class VizyField extends Field implements PreviewableFieldInterface
         return $element
             ? Vizy::$plugin->getDocuments()->normalizeValue($value, $element, $this)
             : Vizy::$plugin->getDocuments()->normalizeDetached($value);
+    }
+
+    public function normalizeValueFromRequest(mixed $value, ?ElementInterface $element): mixed
+    {
+        $document = $this->normalizeValue($value, $element);
+
+        if (!$element) {
+            return $document;
+        }
+
+        // Craft ignores submitted values for fields the user can't see or edit, so do the same for Block fields.
+        return BlockFieldEditability::filterRequestValue($document, $element->getFieldValue($this->handle), $element, $this);
     }
 
     public function serializeValue(mixed $value, ElementInterface $element = null): mixed
