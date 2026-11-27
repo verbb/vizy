@@ -40,6 +40,7 @@ use craft\web\Response;
 use yii\base\ActionEvent;
 use yii\base\Event;
 use yii\db\Connection;
+use yii\web\BadRequestHttpException;
 
 use craft\feedme\events\RegisterFeedMeFieldsEvent;
 use craft\feedme\services\Fields as FeedMeFields;
@@ -257,6 +258,25 @@ class Vizy extends Plugin
                     // to resolve the Vizy Block as a persisted element afterward.
                     $event->isValid = false;
                     Craft::$app->runAction('vizy/field/create-matrix-entry')->send();
+                }
+            }
+        });
+
+        // Vizy's own Paste renders rows through matrix/create-entry. Craft's
+        // bulk-duplicate would save pasted rows straight onto a Block's live
+        // MatrixAnchor, so refuse it for editors opened before that change.
+        Event::on(Controller::class, Controller::EVENT_BEFORE_ACTION, function(ActionEvent $event) {
+            if ($event->sender->id !== 'elements' || $event->action->id !== 'bulk-duplicate') {
+                return;
+            }
+
+            $attributes = $event->sender->request->getBodyParam('newAttributes', []);
+
+            foreach (['ownerId', 'primaryOwnerId'] as $key) {
+                $ownerId = is_array($attributes) ? (int)($attributes[$key] ?? 0) : 0;
+
+                if ($ownerId === -1 || ($ownerId > 0 && Craft::$app->getElements()->getElementTypeById($ownerId) === MatrixAnchor::class)) {
+                    throw new BadRequestHttpException(Craft::t('vizy', 'Matrix entries can’t be pasted into Vizy Blocks this way. Reload the page, then try again.'));
                 }
             }
         });

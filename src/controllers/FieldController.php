@@ -126,25 +126,20 @@ class FieldController extends Controller
 
         // Match Craft's native Matrix Duplicate contract without persisting a
         // provisional draft during this render-only request. The submitted row
-        // is saved atomically with the outer Vizy owner later.
+        // is saved atomically with the outer Vizy owner later. Vizy's Paste uses
+        // the same path, so the source can be a row from any Matrix field.
         $sourceId = $this->request->getBodyParam('duplicate');
 
         if ($sourceId) {
-            if (!$anchor->id) {
-                throw new BadRequestHttpException('Matrix rows can only be duplicated from persisted content.');
-            }
-
             $source = Entry::find()
                 ->id($sourceId)
                 ->siteId($siteId)
-                ->fieldId($fieldId)
-                ->ownerId($anchor->id)
                 ->typeId($entryType->id)
                 ->drafts(null)
                 ->status(null)
                 ->one();
 
-            if (!$source) {
+            if (!$source || !$source->fieldId || !Craft::$app->getFields()->getFieldById($source->fieldId) instanceof Matrix) {
                 throw new BadRequestHttpException("Invalid source element ID: $sourceId");
             }
 
@@ -155,7 +150,9 @@ class FieldController extends Controller
                 throw new ForbiddenHttpException('User not authorized to view this element.');
             }
 
+            // Authorize the copy as a row of this field and Block.
             $source->setOwner($anchor);
+            $source->fieldId = (int)$field->id;
 
             if (!$elementsService->canDuplicateAsDraft($source, $user)) {
                 throw new ForbiddenHttpException('User not authorized to duplicate this element.');

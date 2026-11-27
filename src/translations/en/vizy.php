@@ -10,6 +10,7 @@ return [
   '“{name}” ({type}) can’t be used on Vizy Block Types.' => '“{name}” ({type}) can’t be used on Vizy Block Types.',
   '“{name}” ({type}) can’t be used on Vizy Block Types because it stores nested Craft elements. Nest content with a Hosted Vizy field instead, or keep {type} on the Entry.' => '“{name}” ({type}) can’t be used on Vizy Block Types because it stores nested Craft elements. Nest content with a Hosted Vizy field instead, or keep {type} on the Entry.',
   'This Block could not render “{name}” ({type}). That field cannot run inside Vizy Blocks (nested Craft elements or missing field).' => 'This Block could not render “{name}” ({type}). That field cannot run inside Vizy Blocks (nested Craft elements or missing field).',
+  'Matrix entries can’t be pasted into Vizy Blocks this way. Reload the page, then try again.' => 'Matrix entries can’t be pasted into Vizy Blocks this way. Reload the page, then try again.',
   'This Block could not render “{name}” ({type}). Vizy does not support that field type inside Blocks yet.' => 'This Block could not render “{name}” ({type}). Vizy does not support that field type inside Blocks yet.',
   'This Block’s fields failed to render.{detail}' => 'This Block’s fields failed to render.{detail}',
   'Details: {detail}' => 'Details: {detail}',

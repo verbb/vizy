@@ -12,6 +12,7 @@ import type {
 } from './types';
 import type { VizyBlockElement } from './components/VizyBlockElement';
 import { applyCraftFieldHtml, prepareCraftFieldAssets } from './craft-field-html';
+import { installVizyMatrixPaste } from './craft-matrix-paste';
 import { wireDismissibleTips } from './dismissible-tips';
 import {
     FieldLayoutMountError,
@@ -697,6 +698,9 @@ export class FieldLayoutLoader {
                 applyCraftFieldHtml(response.headHtml, document.head);
                 mountedHeadResources.add(headKey);
             }
+            // Craft's Matrix input script has loaded with the head assets. Install
+            // Vizy's Paste before the body HTML creates any Matrix inputs.
+            installVizyMatrixPaste();
             applyCraftFieldHtml(response.bodyHtml, document.body);
             window.Craft?.initUiElements?.(record.root);
             record.response = response;
@@ -776,6 +780,9 @@ export class FieldLayoutLoader {
                 applyCraftFieldHtml(response.headHtml, document.head);
                 mountedHeadResources.add(headKey);
             }
+            // Craft's Matrix input script has loaded with the head assets. Install
+            // Vizy's Paste before the body HTML creates any Matrix inputs.
+            installVizyMatrixPaste();
             applyCraftFieldHtml(response.bodyHtml, document.body);
             window.Craft?.initUiElements?.(record.root);
 
