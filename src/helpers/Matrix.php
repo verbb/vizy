@@ -3,7 +3,11 @@ namespace verbb\vizy\helpers;
 
 use verbb\vizy\Vizy;
 use verbb\vizy\document\DeterministicUidFactory;
+use verbb\vizy\document\DocumentWalk;
+use verbb\vizy\document\InternalDocumentBuilder;
+use verbb\vizy\document\VizyDocument;
 use verbb\vizy\elements\MatrixAnchor;
+use verbb\vizy\fields\VizyField;
 
 use craft\base\ElementInterface;
 use craft\elements\db\EntryQuery;
@@ -165,6 +169,42 @@ class Matrix
     }
 
     /**
+     * Copy an anchor's rows as a payload for another anchor, with fresh UIDs.
+     *
+     * The copied rows are new entries with no link to their source, so a Block with Matrix content
+     * in a row's Vizy field can't keep referencing the source row's anchor. Those rows are embedded
+     * in the copy instead, at any depth.
+     */
+    public static function independentCopyPayload(\craft\fields\Matrix $field, MatrixAnchor $anchor): mixed
+    {
+        $query = self::nestedEntryQuery($field, $anchor);
+        $rows = $query->all();
+        $query->setCachedResult($rows);
+        $serialized = $field->serializeValue($query, $anchor);
+
+        foreach ($rows as $row) {
+            if (!isset($serialized[$row->id]['fields'])) {
+                continue;
+            }
+
+            foreach ($row->getFieldLayout()?->getCustomFields() ?? [] as $rowField) {
+                if (!$rowField instanceof VizyField) {
+                    continue;
+                }
+
+                $document = $row->getFieldValue($rowField->handle);
+
+                if ($document instanceof VizyDocument && self::_hasAnchoredBlocks($document)) {
+                    $builder = new InternalDocumentBuilder($document, static fn() => true, new DeterministicUidFactory("row-copy:{$row->uid}"));
+                    $serialized[$row->id]['fields'][$rowField->handle] = $builder->materializeMatrixForIndependentCopy()->commit()->toArray();
+                }
+            }
+        }
+
+        return self::payloadForIndependentCopy($serialized);
+    }
+
+    /**
      * Clone a Matrix serialize payload so a copy can land on a new MatrixAnchor
      * without re-parenting the source entries (fresh UIDs, no element ids).
      */
@@ -236,6 +276,17 @@ class Matrix
         }
 
         return $next;
+    }
+
+    private static function _hasAnchoredBlocks(VizyDocument $document): bool
+    {
+        foreach (DocumentWalk::blocks($document) as $block) {
+            if ($block->matrixAnchorUid() !== null) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     public static function isMatrix($field): bool

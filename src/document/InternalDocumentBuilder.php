@@ -38,6 +38,7 @@ final class InternalDocumentBuilder
     public function insert(DocumentLocation $destination, array $content): self
     {
         $nodes = array_is_list($content) ? $content : [$content];
+
         return $this->_atomic('insert', $destination, function() use ($destination, $nodes): void {
             $path = $this->_resolveDestinationPath($destination);
             $list = $this->_valueAt($path);
@@ -45,6 +46,7 @@ final class InternalDocumentBuilder
             if (!is_array($list) || !array_is_list($list) || $destination->index > count($list)) {
                 throw new DocumentMutationException('The insertion destination index is unresolved.');
             }
+
             array_splice($list, $destination->index, 0, $nodes);
             $this->_setAt($path, $list);
         });
@@ -73,6 +75,7 @@ final class InternalDocumentBuilder
             if (!is_array($destinationList) || !array_is_list($destinationList) || $index > count($destinationList)) {
                 throw new DocumentMutationException('The move destination is unresolved.');
             }
+
             array_splice($destinationList, $index, 0, [$node]);
             $this->_setAt($destinationPath, $destinationList);
         });
@@ -87,6 +90,7 @@ final class InternalDocumentBuilder
             $copy = $this->_regenerateBlockUids($node, "copy.{$sequence}", $newRootUid);
             $this->_insertAtDestination($destination, $copy);
         });
+
         return $newRootUid;
     }
 
@@ -114,6 +118,7 @@ final class InternalDocumentBuilder
             if (!is_array($slots)) {
                 throw new DocumentMutationException("Block {$blockUid} has no canonical fieldSlots map.");
             }
+
             $slots[$placementUid] = $value;
             $this->_setAt($path, $slots);
         });
@@ -128,6 +133,7 @@ final class InternalDocumentBuilder
             if (!is_array($slots)) {
                 throw new DocumentMutationException("Block {$blockUid} has no canonical fieldSlots map.");
             }
+
             unset($slots[$placementUid]);
             $this->_setAt($path, $slots);
         });
@@ -165,6 +171,22 @@ final class InternalDocumentBuilder
         });
     }
 
+    /**
+     * Embed every Block's Matrix rows as an independent payload and detach its anchor, keeping Block UIDs.
+     *
+     * @internal Copies of Matrix rows, whose Vizy content can't reference anchors owned by the source row.
+     */
+    public function materializeMatrixForIndependentCopy(): self
+    {
+        return $this->_atomic('materializeMatrixForIndependentCopy', null, function(): void {
+            $this->working['content'] = $this->_materializeNodes(
+                is_array($this->working['content'] ?? null) ? $this->working['content'] : [],
+                $this->source->field(),
+                $this->source->anchorDocumentKey(),
+            );
+        });
+    }
+
     public function workingArray(): array
     {
         return $this->working;
@@ -189,8 +211,10 @@ final class InternalDocumentBuilder
             if ($exception instanceof DocumentMutationException) {
                 throw $exception;
             }
+
             throw new DocumentMutationException($exception->getMessage(), 0, $exception);
         }
+
         return $this;
     }
 
@@ -207,6 +231,7 @@ final class InternalDocumentBuilder
             if (isset($seen[$block->uid()])) {
                 throw new DocumentMutationException("Duplicate Block UID {$block->uid()}.");
             }
+
             $seen[$block->uid()] = true;
         }
 
@@ -215,6 +240,7 @@ final class InternalDocumentBuilder
         if ($result === false) {
             throw new DocumentMutationException("Schema validation rejected {$operation}.");
         }
+
         return $document;
     }
 
@@ -236,6 +262,7 @@ final class InternalDocumentBuilder
                     : "Block {$blockUid} is ambiguous."
             );
         }
+
         return $matches[0];
     }
 
@@ -245,6 +272,7 @@ final class InternalDocumentBuilder
             if (!is_array($node)) {
                 continue;
             }
+
             $path = [...$base, $index];
 
             if (($node['type'] ?? null) === 'vizyBlock' && ($node['attrs']['blockUid'] ?? null) === $uid) {
@@ -266,6 +294,7 @@ final class InternalDocumentBuilder
         if (!is_array($list) || !array_is_list($list) || $destination->index > count($list)) {
             throw new DocumentMutationException('The copy destination index is unresolved.');
         }
+
         array_splice($list, $destination->index, 0, [$node]);
         $this->_setAt($path, $list);
     }
@@ -311,6 +340,7 @@ final class InternalDocumentBuilder
             if ($rootUid === '') {
                 $rootUid = $newUid;
             }
+
             // Copies must not share MatrixAnchor ownership with the source.
             unset($node['attrs']['matrixAnchorUid']);
 
@@ -328,6 +358,7 @@ final class InternalDocumentBuilder
                     if (!$nestedField instanceof VizyField || !DocumentWalk::isHostedEnvelope($raw)) {
                         continue;
                     }
+
                     $nestedRoot = '';
                     $raw['content'] = is_array($raw['content'] ?? null) ? $raw['content'] : [];
 
@@ -348,8 +379,10 @@ final class InternalDocumentBuilder
                             );
                         }
                     }
+
                     $slots[$placementUid] = $raw;
                 }
+
                 $node['attrs']['fieldSlots'] = $slots;
             }
 
@@ -378,7 +411,48 @@ final class InternalDocumentBuilder
                 );
             }
         }
+
         return $node;
+    }
+
+    private function _materializeNodes(array $nodes, ?VizyField $contextField, ?string $contextDocumentKey): array
+    {
+        foreach ($nodes as $index => $node) {
+            if (!is_array($node)) {
+                continue;
+            }
+
+            if (($node['type'] ?? null) === 'vizyBlock') {
+                $blockUid = (string)($node['attrs']['blockUid'] ?? '');
+                $this->_materializeMatrixForIndependentCopy($node, $blockUid, $contextField, $contextDocumentKey);
+                unset($node['attrs']['matrixAnchorUid']);
+                $layout = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid((string)($node['attrs']['blockTypeUid'] ?? ''))?->getFieldLayout();
+
+                foreach ($layout?->getCustomFieldElements() ?? [] as $placement) {
+                    $nestedField = $placement->getField();
+                    $raw = $node['attrs']['fieldSlots'][$placement->uid] ?? null;
+
+                    if (!$nestedField instanceof VizyField || !DocumentWalk::isHostedEnvelope($raw)) {
+                        continue;
+                    }
+
+                    $raw['content'] = $this->_materializeNodes(
+                        is_array($raw['content'] ?? null) ? $raw['content'] : [],
+                        $nestedField,
+                        $contextDocumentKey === null ? null : AnchorDocuments::nestedKey($contextDocumentKey, $blockUid, $placement->uid, $nestedField->uid),
+                    );
+                    $node['attrs']['fieldSlots'][$placement->uid] = $raw;
+                }
+            }
+
+            if (is_array($node['content'] ?? null)) {
+                $node['content'] = $this->_materializeNodes($node['content'], $contextField, $contextDocumentKey);
+            }
+
+            $nodes[$index] = $node;
+        }
+
+        return $nodes;
     }
 
     /**
@@ -436,6 +510,7 @@ final class InternalDocumentBuilder
 
             if (array_key_exists($placement->uid, $node['attrs']['fieldSlots'])) {
                 $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::payloadForIndependentCopy($existing);
+
                 continue;
             }
 
@@ -443,16 +518,12 @@ final class InternalDocumentBuilder
                 if ($oldAnchorUid) {
                     throw new DocumentMutationException("Cannot copy Matrix content for block {$oldBlockUid}: its stored anchor could not be resolved. Restore the missing content before copying this block.");
                 }
+
                 continue;
             }
 
             $anchor->setFieldLayout($layout);
-            $serialized = $field->serializeValue(
-                MatrixHelper::nestedEntryQuery($field, $anchor),
-                $anchor,
-            );
-
-            $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::payloadForIndependentCopy($serialized);
+            $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::independentCopyPayload($field, $anchor);
         }
     }
 
@@ -464,8 +535,10 @@ final class InternalDocumentBuilder
             if (!is_array($value) || !array_key_exists($segment, $value)) {
                 throw new DocumentMutationException('A canonical working location became unresolved.');
             }
+
             $value = $value[$segment];
         }
+
         return $value;
     }
 
@@ -477,8 +550,10 @@ final class InternalDocumentBuilder
             if (!is_array($cursor) || !array_key_exists($segment, $cursor)) {
                 throw new DocumentMutationException('A canonical working location became unresolved.');
             }
+
             $cursor = & $cursor[$segment];
         }
+
         $cursor = $value;
     }
 }

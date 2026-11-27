@@ -1,0 +1,199 @@
+<?php
+
+declare(strict_types=1);
+
+use craft\elements\Entry;
+use craft\helpers\Json;
+use craft\helpers\StringHelper;
+use Tests\Support\Fixtures\AssetSpikeFixture;
+use Tests\Support\Fixtures\MatrixSupportFixture;
+use verbb\vizy\Vizy;
+
+beforeEach(function() {
+    AssetSpikeFixture::ensureAdminUser();
+});
+
+afterEach(function() {
+    Vizy::$plugin->getContentBaselines()->clear();
+});
+
+/**
+ * A Matrix Block whose rows have a Vizy field that allows the same Matrix Block, so a row can hold
+ * a Block with its own rows.
+ */
+function nestedCopyFixture(): MatrixSupportFixture
+{
+    $f = new MatrixSupportFixture(rowVizy: true);
+    $f->rowVizy->blockTypePickerGroups = [['name' => 'Content', 'blockTypeUids' => [$f->blockType->uid]]];
+    expect(Craft::$app->getFields()->saveField($f->rowVizy))->toBeTrue();
+    Craft::$app->getFields()->refreshFields();
+    expect(Craft::$app->getFields()->saveLayout($f->rowType->getFieldLayout()))->toBeTrue();
+    Craft::$app->getEntries()->refreshEntryTypes();
+
+    return $f;
+}
+
+/**
+ * Matrix rows for `$f->placementUid`. Each row is a label, or [label, inner Block UID, inner rows] to give
+ * the row's Vizy field a Matrix Block with its own rows.
+ */
+function nestedCopyRows(MatrixSupportFixture $f, array $rows): array
+{
+    $entries = [];
+
+    foreach ($rows as $row) {
+        [$label, $innerUid, $innerRows] = is_array($row) ? $row : [$row, null, null];
+        $fields = [$f->text->handle => $label];
+
+        if ($innerUid !== null) {
+            $fields[$f->rowVizy->handle] = Json::encode([
+                'type' => 'doc',
+                'attrs' => ['schemaVersion' => 2],
+                'content' => [$f->block($innerUid, nestedCopyRows($f, $innerRows))],
+            ]);
+        }
+
+        $entries[StringHelper::UUID()] = ['type' => $f->rowType->handle, 'enabled' => '1', 'fields' => $fields];
+    }
+
+    return ['entries' => $entries, 'sortOrder' => array_keys($entries)];
+}
+
+/** The rows of the Matrix Block `$innerUid` in the row Vizy field of the first row of Block `$uid`. */
+function nestedCopyInnerRows(MatrixSupportFixture $f, Entry $owner, string $uid, string $innerUid): array
+{
+    if ($owner->getIsRevision()) {
+        // The fixture's reload doesn't include revisions, so read the revision as given.
+        $outer = $owner->getFieldValue($f->field->handle);
+        $row = $outer->blockElement($outer->findBlock($uid))->getFieldValue($f->matrix->handle)->all()[0];
+    } else {
+        $row = $f->rows($uid, $owner)[0];
+    }
+
+    $document = $row->getFieldValue($f->rowVizy->handle);
+    $block = $document->findBlock($innerUid);
+    expect($block)->not->toBeNull();
+
+    return $document->blockElement($block)->getFieldValue($f->matrix->handle)->all();
+}
+
+function nestedCopyLabels(MatrixSupportFixture $f, array $rows): array
+{
+    return array_map(static fn(Entry $row) => $row->getFieldValue($f->text->handle), $rows);
+}
+
+function nestedCopyIds(array $rows): array
+{
+    return array_map(static fn(Entry $row) => $row->id, $rows);
+}
+
+it('creates drafts of entries with a Matrix Block inside a Matrix row\'s Vizy field, with their own inner rows', function(bool $provisional) {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, ['Inner A', 'Inner B']]]))]);
+    $canonicalInner = nestedCopyInnerRows($f, $owner, $uid, $innerUid);
+
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: $provisional);
+    $draftInner = nestedCopyInnerRows($f, $draft, $uid, $innerUid);
+
+    expect(nestedCopyLabels($f, $draftInner))->toBe(['Inner A', 'Inner B'])
+        ->and(array_intersect(nestedCopyIds($draftInner), nestedCopyIds($canonicalInner)))->toBe([])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $owner, $uid, $innerUid)))->toBe(['Inner A', 'Inner B']);
+})->with(['saved draft' => false, 'provisional draft' => true]);
+
+it('duplicates entries with a Matrix Block inside a Matrix row\'s Vizy field', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, ['Inner A']]]))]);
+    $canonicalInner = nestedCopyInnerRows($f, $owner, $uid, $innerUid);
+
+    $duplicate = Craft::$app->getElements()->duplicateElement($owner);
+    $duplicate = $f->reload($duplicate);
+    $document = $duplicate->getFieldValue($f->field->handle);
+    $duplicateUid = $document->blocks(null)[0]->uid();
+    $row = $f->rows($duplicateUid, $duplicate)[0];
+    $innerDocument = $row->getFieldValue($f->rowVizy->handle);
+    $innerBlock = $innerDocument->blocks(null)[0];
+    $duplicateInner = $innerDocument->blockElement($innerBlock)->getFieldValue($f->matrix->handle)->all();
+
+    expect(nestedCopyLabels($f, $duplicateInner))->toBe(['Inner A'])
+        ->and(array_intersect(nestedCopyIds($duplicateInner), nestedCopyIds($canonicalInner)))->toBe([]);
+});
+
+it('publishes a draft that adds a Matrix Block inside a Matrix row\'s Vizy field', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, ['Outer']))]);
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId());
+    $row = $f->rows($uid, $draft)[0];
+
+    $document = $draft->getFieldValue($f->field->handle)->toArray();
+    $document['content'][0]['attrs']['fieldSlots'][$f->placementUid] = [
+        'entries' => ['uid:' . $row->uid => ['type' => $f->rowType->handle, 'enabled' => '1', 'fields' => [
+            $f->text->handle => 'Outer',
+            $f->rowVizy->handle => Json::encode([
+                'type' => 'doc',
+                'attrs' => ['schemaVersion' => 2],
+                'content' => [$f->block($innerUid, nestedCopyRows($f, ['Draft inner']))],
+            ]),
+        ]]],
+        'sortOrder' => [$row->uid],
+    ];
+    $draft->setFieldValue($f->field->handle, $document);
+    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+
+    $applied = Craft::$app->getDrafts()->applyDraft($f->reload($draft));
+
+    expect(nestedCopyLabels($f, nestedCopyInnerRows($f, $f->reload($applied), $uid, $innerUid)))->toBe(['Draft inner']);
+});
+
+it('saves new entries with a Matrix Block inside a Matrix row\'s Vizy field in a versioned section', function() {
+    $f = nestedCopyFixture();
+    $section = $f->owner->getSection();
+    $section->enableVersioning = true;
+    expect(Craft::$app->getEntries()->saveSection($section))->toBeTrue();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+
+    $entry = new Entry([
+        'sectionId' => $section->id,
+        'typeId' => $f->owner->typeId,
+        'siteId' => $f->owner->siteId,
+        'title' => 'Versioned nested rows',
+    ]);
+    $entry->setFieldValue($f->field->handle, [
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => 2],
+        'content' => [$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, ['Inner A']]]))],
+    ]);
+
+    expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue(json_encode($entry->getErrors()));
+
+    $revision = Entry::find()->revisionOf($entry->id)->status(null)->one();
+
+    expect($revision)->not->toBeNull()
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $f->reload($entry), $uid, $innerUid)))->toBe(['Inner A'])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $revision, $uid, $innerUid)))->toBe(['Inner A']);
+});
+
+it('copies Matrix Blocks nested three Matrix rows deep into a draft', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $deepUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, [['Inner', $deepUid, ['Deep A']]]]]))]);
+
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId());
+    $innerRow = nestedCopyInnerRows($f, $draft, $uid, $innerUid)[0];
+    $deepDocument = $innerRow->getFieldValue($f->rowVizy->handle);
+    $deepRows = $deepDocument->blockElement($deepDocument->findBlock($deepUid))->getFieldValue($f->matrix->handle)->all();
+    $canonicalInnerRow = nestedCopyInnerRows($f, $owner, $uid, $innerUid)[0];
+    $canonicalDeepDocument = $canonicalInnerRow->getFieldValue($f->rowVizy->handle);
+    $canonicalDeepRows = $canonicalDeepDocument->blockElement($canonicalDeepDocument->findBlock($deepUid))->getFieldValue($f->matrix->handle)->all();
+
+    expect(nestedCopyLabels($f, $deepRows))->toBe(['Deep A'])
+        ->and(array_intersect(nestedCopyIds($deepRows), nestedCopyIds($canonicalDeepRows)))->toBe([]);
+});

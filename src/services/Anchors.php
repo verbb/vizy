@@ -432,9 +432,7 @@ class Anchors extends Component
 
     public function copyMatrixField(Matrix $field, MatrixAnchor $source, MatrixAnchor $target): void
     {
-        $payload = MatrixHelper::payloadForIndependentCopy(
-            $field->serializeValue(MatrixHelper::nestedEntryQuery($field, $source), $source),
-        );
+        $payload = MatrixHelper::independentCopyPayload($field, $source);
         $value = MatrixHelper::normalizeContent($field, $payload, $target);
         $this->saveMatrixField($field, $target, $value, false);
     }
