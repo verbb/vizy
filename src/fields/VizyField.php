@@ -22,13 +22,17 @@ use verbb\vizy\web\assets\fieldsettings\FieldSettingsAsset;
 
 use Craft;
 use craft\base\Element;
+use craft\base\ElementContainerFieldInterface;
 use craft\base\ElementInterface;
 use craft\base\Field;
+use craft\base\NestedElementInterface;
 use craft\base\PreviewableFieldInterface;
 use craft\elements\Asset;
+use craft\elements\ElementCollection;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\elements\conditions\ElementConditionInterface;
+use craft\elements\db\ElementQueryInterface;
 use craft\fields\Matrix;
 use craft\fields\conditions\EmptyFieldConditionRule;
 use craft\helpers\Cp;
@@ -112,6 +116,12 @@ class VizyField extends Field implements PreviewableFieldInterface
 
     // Properties
     // =========================================================================
+
+    /**
+     * How many promoted Matrix rows are being checked, so their own Vizy fields
+     * are judged as promoted draft content too.
+     */
+    private static int $_promotedRowDepth = 0;
 
     public string|array|null $availableVolumes = '*';
     public string|array|null $availableTransforms = '*';
@@ -919,7 +929,8 @@ class VizyField extends Field implements PreviewableFieldInterface
         // SCENARIO_ESSENTIALS, which skips Vizy's authoring policy. Craft also
         // publishes drafts at essentials (GraphQL publishDraft, or duplicating a
         // provisional draft), so the policy runs there whenever draft content
-        // becomes canonical.
+        // becomes canonical. It runs for a disabled nested entry too, which Craft
+        // validates at essentials along with its owner.
         return [
             [
                 'validateBlocks',
@@ -930,7 +941,8 @@ class VizyField extends Field implements PreviewableFieldInterface
                 'validateBlocks',
                 'on' => [Element::SCENARIO_ESSENTIALS],
                 'skipOnEmpty' => false,
-                'when' => fn(ElementInterface $element): bool => !$element->propagating && $this->_isPromotingDraftContent($element),
+                'when' => fn(ElementInterface $element): bool => !$element->propagating
+                    && ($this->_isPromotingDraftContent($element) || $this->_isDisabledNestedEntry($element)),
             ],
             [
                 fn(ElementInterface $element) => $this->_validateOtherSitesInPlace($element),
@@ -1162,6 +1174,17 @@ class VizyField extends Field implements PreviewableFieldInterface
                     }
                 }
             }
+
+            // The Vizy fields on their Matrix rows get the same policy-only check.
+            if ($layout && $policyOnly) {
+                foreach ($layout->getCustomFieldElements() as $placement) {
+                    $field = $placement->getField();
+
+                    if ($field instanceof Matrix && $this->_matrixHostsVizy($field)) {
+                        $this->_validatePolicyRows($element, $block, $field, $placement->uid);
+                    }
+                }
+            }
             // TipTap leaf: nested composition is Hosted Vizy in fieldSlots (Craft field validate above).
         };
 
@@ -1344,6 +1367,55 @@ class VizyField extends Field implements PreviewableFieldInterface
     }
 
     /**
+     * Whether Craft is validating an element at essentials only because it's a
+     * disabled nested entry, or inside one, of an owner saved with full
+     * validation. Craft then saves it without validation, so its content would
+     * become a trusted baseline once the entry is enabled.
+     */
+    private function _isDisabledNestedEntry(ElementInterface $element): bool
+    {
+        $entry = $element;
+        $disabled = false;
+        $seen = [];
+
+        while ($element->getScenario() === Element::SCENARIO_ESSENTIALS) {
+            if (
+                !$element instanceof NestedElementInterface
+                || $element->getIsDraft()
+                || $element->getIsRevision()
+                || isset($seen[spl_object_id($element)])
+            ) {
+                return false;
+            }
+
+            $seen[spl_object_id($element)] = true;
+            $disabled = $disabled || !$element->enabled;
+
+            try {
+                $owner = $element->getOwner();
+            } catch (Throwable) {
+                return false;
+            }
+
+            if (!$owner) {
+                return false;
+            }
+
+            $element = $owner;
+        }
+
+        // Craft also validates a nested entry on its own at essentials (resaves,
+        // restores, propagation to a new site), with an owner loaded fresh. Draft
+        // content is checked when it's published, and on the live check of its
+        // draft, so only that live check counts for it here.
+        if ($disabled && $element->getScenario() !== Element::SCENARIO_LIVE) {
+            return !Vizy::$plugin->getContentBaselines()->isDraftContent($entry);
+        }
+
+        return $disabled;
+    }
+
+    /**
      * Whether Drafts::removeDraftData() is publishing this element's own rows,
      * rather than a Matrix entry validated along with its owner.
      */
@@ -1440,7 +1512,7 @@ class VizyField extends Field implements PreviewableFieldInterface
         $user = Craft::$app->getUser()->getIdentity();
         $users = $user instanceof User ? [$user] : [];
 
-        if (!$this->_isPromotingDraftContent($owner)) {
+        if (!$this->_isPromotingDraftContent($owner) && self::$_promotedRowDepth === 0) {
             return $users;
         }
 
@@ -1463,6 +1535,218 @@ class VizyField extends Field implements PreviewableFieldInterface
         }
 
         return false;
+    }
+
+    /**
+     * Whether a Matrix field's entries, or entries nested anywhere in them, have
+     * a Vizy field.
+     */
+    private function _matrixHostsVizy(ElementContainerFieldInterface $field, array &$seen = []): bool
+    {
+        $key = $field->id ?? spl_object_id($field);
+
+        if (isset($seen[$key])) {
+            return false;
+        }
+
+        $seen[$key] = true;
+
+        foreach ($field->getFieldLayoutProviders() as $provider) {
+            foreach ($provider->getFieldLayout()->getCustomFields() as $nestedField) {
+                if ($nestedField instanceof self) {
+                    return true;
+                }
+
+                if ($nestedField instanceof ElementContainerFieldInterface && $this->_matrixHostsVizy($nestedField, $seen)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Checks the Vizy fields on a Block's Matrix rows, as the policy-only pass
+     * checks its Hosted Vizy fields. A disabled Block's posted rows are saved
+     * without validation, and a promoted draft's rows are copied over the
+     * canonical rows without it, so either would become a trusted baseline.
+     */
+    private function _validatePolicyRows(
+        ElementInterface $element,
+        \verbb\vizy\document\VizyBlock $block,
+        Matrix $field,
+        string $placementUid,
+    ): void {
+        $root = $element;
+
+        while ($root instanceof Block) {
+            $root = $root->getOwner();
+        }
+
+        if (!$root) {
+            return;
+        }
+
+        $promoting = self::$_promotedRowDepth > 0 || $this->_isPromotingDraftContent($root);
+
+        if ($block->hasRawFieldValue($placementUid)) {
+            $blockElement = $block->document()->blockElement($block);
+            $value = MatrixHelper::normalizeContent(
+                $field,
+                $block->rawFieldValue($placementUid),
+                $blockElement->getMatrixAnchor() ?? $blockElement,
+            );
+            $rows = $value instanceof ElementQueryInterface ? $value->all() : (is_iterable($value) ? [...$value] : []);
+        } elseif ($promoting) {
+            $rows = $this->_promotedRows($root, $block, $field);
+        } else {
+            return;
+        }
+
+        if ($promoting) {
+            self::$_promotedRowDepth++;
+        }
+
+        try {
+            $seen = [];
+
+            foreach ($rows as $row) {
+                if (!$row instanceof ElementInterface) {
+                    continue;
+                }
+
+                foreach ($this->_entryPolicyErrors($row, $seen) as $message) {
+                    $element->addError("{$this->handle}.{$block->uid()}.{$placementUid}", $message);
+                }
+            }
+        } finally {
+            if ($promoting) {
+                self::$_promotedRowDepth--;
+            }
+        }
+    }
+
+    /**
+     * Checks an entry's Vizy fields against their authoring policy, without
+     * Craft's other field rules, and those of the entries nested in it at any
+     * depth, which are saved or copied along with it without validation.
+     *
+     * @return string[]
+     */
+    private function _entryPolicyErrors(ElementInterface $entry, array &$seen): array
+    {
+        $key = $entry->id ? "{$entry->id}:{$entry->siteId}" : 'new:' . spl_object_id($entry);
+
+        if (isset($seen[$key])) {
+            return [];
+        }
+
+        $seen[$key] = true;
+        $entry->setScenario(Element::SCENARIO_ESSENTIALS);
+        $entry->clearErrors();
+        $containers = [];
+
+        foreach ($entry->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+            if ($field instanceof self) {
+                $field->validateBlocks($entry);
+            } elseif ($field instanceof ElementContainerFieldInterface && $this->_matrixHostsVizy($field)) {
+                $containers[] = $field;
+            }
+        }
+
+        $messages = [];
+
+        foreach ($entry->getErrors() as $fieldMessages) {
+            array_push($messages, ...$fieldMessages);
+        }
+
+        foreach ($containers as $field) {
+            foreach ($this->_nestedEntries($entry, $field) as $nested) {
+                array_push($messages, ...$this->_entryPolicyErrors($nested, $seen));
+            }
+        }
+
+        return $messages;
+    }
+
+    /**
+     * The entries a field holds on an entry: posted entries as they'll be saved,
+     * otherwise its saved entries in any status.
+     *
+     * @return ElementInterface[]
+     */
+    private function _nestedEntries(ElementInterface $owner, ElementContainerFieldInterface $field): array
+    {
+        $value = $owner->getFieldValue($field->handle);
+
+        if ($value instanceof ElementQueryInterface) {
+            return $value->getCachedResult() ?? (clone $value)->status(null)->limit(null)->all();
+        }
+
+        if ($value instanceof ElementCollection) {
+            return $value->all();
+        }
+
+        if (!$owner->id || !$owner->siteId) {
+            return [];
+        }
+
+        return Entry::find()
+            ->ownerId($owner->id)
+            ->fieldId($field->id)
+            ->siteId($owner->siteId)
+            ->status(null)
+            ->all();
+    }
+
+    /**
+     * The rows MatrixPersistence copies over the canonical rows when a draft is
+     * promoted: those of the draft's anchor for this Block and of the anchor the
+     * Block references. An unpublished draft is published with its own rows.
+     *
+     * @return Entry[]
+     */
+    private function _promotedRows(ElementInterface $root, \verbb\vizy\document\VizyBlock $block, Matrix $field): array
+    {
+        if (!$root->siteId) {
+            return [];
+        }
+
+        $anchors = Vizy::$plugin->getAnchors();
+        $documentKey = $block->document()->anchorDocumentKey();
+        // A draft duplicated into a new entry has no ID yet, but its source does.
+        $source = $root->duplicateOf ?? $root;
+        $candidates = [];
+
+        if ($source->id) {
+            $candidates[] = $anchors->getAnchor($source, $this, $block->uid(), null, $documentKey);
+        }
+
+        if ($root->id && $block->matrixAnchorUid()) {
+            $candidates[] = $anchors->getStoredReferencedAnchor($root, $this, $block->uid(), $block->matrixAnchorUid(), $documentKey);
+        }
+
+        $rows = [];
+
+        foreach ($candidates as $anchor) {
+            if (!$anchor?->id) {
+                continue;
+            }
+
+            $anchorRows = Entry::find()
+                ->ownerId($anchor->id)
+                ->fieldId($field->id)
+                ->siteId($root->siteId)
+                ->status(null)
+                ->all();
+
+            foreach ($anchorRows as $row) {
+                $rows[$row->id] = $row;
+            }
+        }
+
+        return array_values($rows);
     }
 
     /**

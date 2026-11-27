@@ -187,9 +187,11 @@ class Anchors extends Component
     }
 
     /**
-     * The enabled saved rows of the same Matrix field in the block a draft's row
-     * was copied from. Vizy copies rows into a draft with new UIDs, so a row the
-     * editor didn't re-post under its saved UID can only be traced this far.
+     * The saved rows of the same Matrix field in the block a draft's row was
+     * copied from, including disabled rows, which get the field's authoring
+     * policy when they're saved. Vizy copies rows into a draft with new UIDs, so
+     * a row the editor didn't re-post under its saved UID can only be traced
+     * this far.
      *
      * @return Entry[]
      */
@@ -201,14 +203,12 @@ class Anchors extends Component
             return [];
         }
 
-        $rows = Entry::find()
+        return Entry::find()
             ->ownerId($sourceAnchor->id)
             ->fieldId($row->fieldId)
             ->siteId($row->siteId)
             ->status(null)
             ->all();
-
-        return array_values(array_filter($rows, static fn(Entry $source): bool => $source->enabled && $source->getEnabledForSite()));
     }
 
     public function ensureAnchor(

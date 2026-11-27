@@ -400,8 +400,8 @@ final class ContentBaselines extends Component
     /**
      * A Vizy Matrix row that only exists in a draft, or that Vizy copied into the
      * draft with a new UID, has no saved row of its own to trust. It's trusted as
-     * far as the enabled saved rows of the same field in the block it came from,
-     * which only lets it keep content that's already published there.
+     * far as the saved rows of the same field in the block it came from, which
+     * only lets it keep content that's already published there.
      */
     private function _unmappedRowDocument(ElementInterface $owner, VizyField $field, string $key): ?VizyDocument
     {

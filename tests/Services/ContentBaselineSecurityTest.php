@@ -610,7 +610,7 @@ it('trusts a Vizy Matrix row added in a draft only with content already publishe
     expect($post([draftMatrixHeading('Another heading')]))->toContain('Validation errors found in one nested entry');
 });
 
-it('does not trust content in a disabled Vizy Matrix row for a row copied into a draft', function() {
+it('trusts content in a disabled Vizy Matrix row for a row copied into a draft', function() {
     $f = new MatrixSupportFixture(rowVizy: true);
     draftMatrixNarrowRowVizy($f);
     $uid = StringHelper::UUID();
@@ -631,6 +631,9 @@ it('does not trust content in a disabled Vizy Matrix row for a row copied into a
     $draftRow = $f->rows($uid, $f->reload($draft))[0];
     draftMatrixStore($draftRow, $f->rowVizy, $hidden);
 
+    // Disabled rows get the field's policy when they're saved, so their content is as trusted as an enabled row's.
+    expect(draftMatrixLiveErrors($draft))->toBe('[]');
+    draftMatrixStore($draftRow, $f->rowVizy, [...$hidden, draftMatrixHeading('Another heading')]);
     expect(draftMatrixLiveErrors($draft))->toContain('Validation errors found in one nested entry');
 });
 
@@ -661,7 +664,7 @@ it('keeps grandfathered content in a Vizy Matrix row the editor re-posts under i
     expect(Craft::$app->getDrafts()->applyDraft($f->reload($draft))->getIsDraft())->toBeFalse();
 });
 
-it('trusts a row copied into a draft as far as every enabled published row in its field', function() {
+it('trusts a row copied into a draft as far as every published row in its field', function() {
     $f = new MatrixSupportFixture(rowVizy: true);
     draftMatrixNarrowRowVizy($f);
     $uid = StringHelper::UUID();

@@ -35,6 +35,8 @@ final class MatrixSupportFixture
     public ?VizyField $hostedField = null;
     public ?BlockType $hostType = null;
     public ?VizyField $rowVizy = null;
+    public ?VizyField $innerVizy = null;
+    public ?EntryType $innerType = null;
 
     public function __construct(
         bool $nested = false,
@@ -42,6 +44,7 @@ final class MatrixSupportFixture
         string $fieldTranslationMethod = Field::TRANSLATION_METHOD_SITE,
         bool $rowVizy = false,
         bool $searchable = false,
+        bool $nestedVizy = false,
     )
     {
         $suffix = StringHelper::randomString(8);
@@ -52,8 +55,16 @@ final class MatrixSupportFixture
         expect(Craft::$app->getFields()->saveField($this->text))->toBeTrue();
         $placements = [new CustomField($this->text)];
         if ($nested) {
-            $nestedType = new EntryType(['name' => 'Inner row', 'handle' => 'innerRow' . $suffix]);
-            $nestedType->setFieldLayout($this->layout(Entry::class, [new CustomField($this->text)]));
+            $nestedPlacements = [new CustomField($this->text)];
+            if ($nestedVizy) {
+                $this->innerVizy = new VizyField([
+                    'name' => 'Inner body', 'handle' => 'innerBody' . $suffix, 'editorConfig' => 'standard',
+                ]);
+                expect(Craft::$app->getFields()->saveField($this->innerVizy))->toBeTrue();
+                $nestedPlacements[] = new CustomField($this->innerVizy);
+            }
+            $nestedType = $this->innerType = new EntryType(['name' => 'Inner row', 'handle' => 'innerRow' . $suffix]);
+            $nestedType->setFieldLayout($this->layout(Entry::class, $nestedPlacements));
             expect(Craft::$app->getEntries()->saveEntryType($nestedType))->toBeTrue();
             $this->nestedMatrix = new Matrix(['name' => 'Inner rows', 'handle' => 'innerRows' . $suffix]);
             $this->nestedMatrix->setEntryTypes([$nestedType]);
