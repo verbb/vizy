@@ -154,6 +154,10 @@ class Vizy extends Plugin
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [$this->getAssetUploads(), 'handleAfterSave']);
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [$this->getEditorAcknowledgements(), 'augmentResponse']);
         Event::on(Drafts::class, Drafts::EVENT_AFTER_CREATE_DRAFT, [$this->getEditorAcknowledgements(), 'collectDraftIdentity']);
+        // Baselines and draft ownership read while promoting describe the content
+        // before it. Cleared once the outermost transaction commits, so a
+        // rolled-back apply keeps its cache.
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, fn() => $this->getContentBaselines()->clearAfterCommit());
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [\verbb\vizy\helpers\ConflictResponse::class, 'beforeSend']);
         $db = Craft::$app->getDb();
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionCommit']);

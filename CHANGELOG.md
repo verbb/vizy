@@ -16,6 +16,7 @@
 - Fixed wrapper tags added through the `modifyTag` event closing in the wrong order, such as `<div><p>…</div></p>` for the documented paragraph wrapper example. Check any listener that returned different tags for closing tags to work around this.
 - Fixed attributes added to a Table node, such as a class from the `modifyTag` event or a stored `class` or `id`, also being added to its `<tbody>`. ([#355](https://github.com/verbb/vizy/issues/355))
 - Fixed `getBlockSummaries()->getSummary()` and `getSummaries()` throwing an error for blocks with an asset selected in an Assets field.
+- Fixed a medium-severity content authorization vulnerability.
 
 ## 4.0.7 - 2026-11-24
 

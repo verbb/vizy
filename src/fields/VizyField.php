@@ -32,9 +32,11 @@ use craft\elements\conditions\ElementConditionInterface;
 use craft\fields\Matrix;
 use craft\fields\conditions\EmptyFieldConditionRule;
 use craft\helpers\Cp;
+use craft\helpers\ElementHelper;
 use craft\helpers\Html;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
+use craft\models\FieldLayout;
 use craft\validators\ArrayValidator;
 
 use yii\base\InvalidConfigException;
@@ -610,6 +612,10 @@ class VizyField extends Field implements PreviewableFieldInterface
 
     public function beforeElementSave(ElementInterface $element, bool $isNew): bool
     {
+        if (!$this->_validatePromotedSiteCopy($element)) {
+            return false;
+        }
+
         Vizy::$plugin->getContentRecovery()->capture($element, $this);
 
         // Craft uses duplication internally for drafts, revisions, and restores.
@@ -828,10 +834,13 @@ class VizyField extends Field implements PreviewableFieldInterface
         }
 
         if (isset($config['userCondition'])) {
-            $user = Craft::$app->getUser()->getIdentity();
             $condition = $this->_availabilityCondition($config['userCondition']);
+            $matches = $condition && array_filter(
+                $this->_availabilityUsers($owner),
+                static fn(User $user) => $condition->matchElement($user),
+            );
 
-            if (!$user instanceof User || !$condition || !$condition->matchElement($user)) {
+            if (!$matches) {
                 return false;
             }
         }
@@ -906,15 +915,28 @@ class VizyField extends Field implements PreviewableFieldInterface
 
     public function getElementValidationRules(): array
     {
-        // Intentionally omit SCENARIO_ESSENTIALS: Craft uses that scenario when
-        // duplicating for revisions/drafts, and Editor Config / schema checks must
-        // not reject preserve-existing capabilities (or trusted migration candidates)
-        // during snapshot duplication.
+        // Draft saves and Craft's snapshot duplication (drafts, revisions) run at
+        // SCENARIO_ESSENTIALS, which skips Vizy's authoring policy. Craft also
+        // publishes drafts at essentials (GraphQL publishDraft, or duplicating a
+        // provisional draft), so the policy runs there whenever draft content
+        // becomes canonical.
         return [
             [
                 'validateBlocks',
                 'on' => [Element::SCENARIO_DEFAULT, Element::SCENARIO_LIVE],
                 'skipOnEmpty' => false,
+            ],
+            [
+                'validateBlocks',
+                'on' => [Element::SCENARIO_ESSENTIALS],
+                'skipOnEmpty' => false,
+                'when' => fn(ElementInterface $element): bool => !$element->propagating && $this->_isPromotingDraftContent($element),
+            ],
+            [
+                fn(ElementInterface $element) => $this->_validateOtherSitesInPlace($element),
+                'on' => [Element::SCENARIO_ESSENTIALS],
+                'skipOnEmpty' => false,
+                'when' => fn(ElementInterface $element): bool => $this->_isPublishedInPlace($element),
             ],
         ];
     }
@@ -1006,7 +1028,9 @@ class VizyField extends Field implements PreviewableFieldInterface
             }
         }
 
-        if ($this->minBlocks !== null || $this->maxBlocks !== null) {
+        // Block counts are completeness rules, like a Matrix field's min/max, so
+        // essentials validation (disabled Blocks and their nested content) skips them.
+        if ($scenario !== Element::SCENARIO_ESSENTIALS && ($this->minBlocks !== null || $this->maxBlocks !== null)) {
             $arrayValidator = new ArrayValidator([
                 'min' => $this->minBlocks,
                 'max' => $this->maxBlocks,
@@ -1045,7 +1069,12 @@ class VizyField extends Field implements PreviewableFieldInterface
                 );
             }
 
-            if ($enabled && $layout) {
+            // Disabled Blocks, and every Block during essentials validation, only
+            // check their Hosted Vizy fields' policy, so a layout without one
+            // needs no Block projection.
+            $policyOnly = !$enabled || $scenario === Element::SCENARIO_ESSENTIALS;
+
+            if ($layout && (!$policyOnly || $this->_layoutHostsVizy($layout))) {
                 $blockElement = clone $block->document()->blockElement($block);
                 $blockElement->setScenario($scenario);
                 $baselineBlock = ($baselineTypes[$block->uid()] ?? null) === $typeUid
@@ -1081,22 +1110,42 @@ class VizyField extends Field implements PreviewableFieldInterface
                     }
                 }
 
-                // The document's read projection deliberately hydrates saved
-                // Matrix content. Validate the submitted rows on a separate
-                // projection without mutating that cached read value.
-                foreach ($layout->getCustomFieldElements() as $placement) {
-                    $field = $placement->getField();
+                if (!$policyOnly) {
+                    // The document's read projection deliberately hydrates saved
+                    // Matrix content. Validate the submitted rows on a separate
+                    // projection without mutating that cached read value.
+                    foreach ($layout->getCustomFieldElements() as $placement) {
+                        $field = $placement->getField();
 
-                    if ($field instanceof Matrix && $block->hasRawFieldValue($placement->uid)) {
-                        $blockElement->setFieldValue($field->handle, MatrixHelper::normalizeContent(
-                            $field,
-                            $block->rawFieldValue($placement->uid),
-                            $blockElement->getMatrixAnchor() ?? $blockElement,
-                        ));
+                        if ($field instanceof Matrix && $block->hasRawFieldValue($placement->uid)) {
+                            $blockElement->setFieldValue($field->handle, MatrixHelper::normalizeContent(
+                                $field,
+                                $block->rawFieldValue($placement->uid),
+                                $blockElement->getMatrixAnchor() ?? $blockElement,
+                            ));
+                        }
+                    }
+
+                    $blockElement->validate();
+                } else {
+                    // Disabled Blocks, and every Block during essentials validation,
+                    // skip Craft field validation, as Craft does for a disabled
+                    // nested entry. Their Hosted Vizy content is still saved, so it
+                    // must satisfy that field's authoring policy, or it would become
+                    // a trusted baseline once the Block is enabled.
+                    $blockElement->setScenario(Element::SCENARIO_ESSENTIALS);
+                    $blockElement->clearErrors();
+
+                    foreach ($layout->getCustomFieldElements() as $placement) {
+                        $field = $placement->getField();
+
+                        if ($field instanceof self) {
+                            $field->validateBlocks($blockElement);
+                        }
                     }
                 }
 
-                if (!$blockElement->validate()) {
+                if ($blockElement->hasErrors()) {
                     $placements = [];
 
                     foreach ($layout->getCustomFieldElements() as $placement) {
@@ -1269,6 +1318,152 @@ class VizyField extends Field implements PreviewableFieldInterface
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * Whether an essentials-scenario save turns draft content into canonical
+     * content, which never passed this field's authoring policy.
+     */
+    private function _isPromotingDraftContent(ElementInterface $element): bool
+    {
+        if (!$element->getIsCanonical() || $element->getIsDraft() || $element->getIsRevision()) {
+            return false;
+        }
+
+        $baselines = Vizy::$plugin->getContentBaselines();
+
+        // A draft applied through updateCanonicalElement() or duplicated into a
+        // new element, including its other-site copies and the Matrix entries
+        // Craft carries over with it.
+        if ($element->duplicateOf) {
+            return $baselines->isDraftContent($element->duplicateOf) && !$baselines->isDraftContent($element);
+        }
+
+        // Drafts::removeDraftData() publishes an unpublished draft in place,
+        // along with the Matrix entries it validates with the draft.
+        return $baselines->isPublishingInPlace($element);
+    }
+
+    /**
+     * Whether Drafts::removeDraftData() is publishing this element's own rows,
+     * rather than a Matrix entry validated along with its owner.
+     */
+    private function _isPublishedInPlace(ElementInterface $element): bool
+    {
+        return $element->firstSave && $element->id && !$element->duplicateOf && $this->_isPromotingDraftContent($element);
+    }
+
+    /**
+     * Drafts::removeDraftData() validates an unpublished draft in one site, then
+     * makes every site's row canonical without saving it. Each other-site copy
+     * gets the same policy-only check, in the state removeDraftData() gives the
+     * copy it validates.
+     */
+    private function _validateOtherSitesInPlace(ElementInterface $element): void
+    {
+        $siteIds = [];
+
+        foreach (ElementHelper::supportedSitesForElement($element) as $siteInfo) {
+            if ((int)$siteInfo['siteId'] !== (int)$element->siteId) {
+                $siteIds[] = (int)$siteInfo['siteId'];
+            }
+        }
+
+        if (!$siteIds) {
+            return;
+        }
+
+        $siteElements = $element::find()
+            ->id($element->id)
+            ->siteId($siteIds)
+            ->drafts(null)
+            ->provisionalDrafts(null)
+            ->status(null)
+            ->all();
+
+        foreach ($siteElements as $siteElement) {
+            $siteElement->draftId = null;
+            $siteElement->detachBehavior('draft');
+            $siteElement->firstSave = true;
+            $siteElement->setScenario(Element::SCENARIO_ESSENTIALS);
+            $this->validateBlocks($siteElement);
+            $siteName = $siteElement->getSite()->getName();
+
+            foreach ($siteElement->getErrors() as $attribute => $messages) {
+                foreach ($messages as $message) {
+                    $element->addError($attribute, "{$siteName}: {$message}");
+                }
+            }
+        }
+    }
+
+    /**
+     * Elements::duplicateElement() saves a promoted draft's other-site copies
+     * while propagating, without validation, so each gets the same policy-only
+     * check as the copy Craft validated, before anything is written.
+     */
+    private function _validatePromotedSiteCopy(ElementInterface $element): bool
+    {
+        if (
+            !$element->propagating
+            || !$element->duplicateOf
+            || !$element->propagatingFrom
+            || !$this->_isPromotingDraftContent($element->propagatingFrom)
+            || !$this->_isPromotingDraftContent($element)
+        ) {
+            return true;
+        }
+
+        $errors = $element->getErrors();
+        $scenario = $element->getScenario();
+        $element->clearErrors();
+        $element->setScenario(Element::SCENARIO_ESSENTIALS);
+
+        // Trusted only as far as the content it was copied from, the same as
+        // the validated copy's baseline.
+        $this->validateBlocks($element, Vizy::$plugin->getContentBaselines()->document($element->duplicateOf, $this));
+        $valid = !$element->hasErrors();
+
+        $element->setScenario($scenario);
+        $element->addErrors($errors);
+
+        return $valid;
+    }
+
+    /**
+     * The users a Block Type's availability can be satisfied by. Craft also
+     * promotes draft content without a live check from GraphQL, queue,
+     * console and workflow jobs, so promotion accepts the draft's creator as
+     * well as the current user. With neither, it fails closed.
+     */
+    private function _availabilityUsers(ElementInterface $owner): array
+    {
+        $user = Craft::$app->getUser()->getIdentity();
+        $users = $user instanceof User ? [$user] : [];
+
+        if (!$this->_isPromotingDraftContent($owner)) {
+            return $users;
+        }
+
+        $creatorId = Vizy::$plugin->getContentBaselines()->draftCreatorId($owner);
+        $creator = $creatorId ? Craft::$app->getUsers()->getUserById($creatorId) : null;
+
+        if ($creator) {
+            $users[] = $creator;
+        }
+
+        return $users;
+    }
+
+    private function _layoutHostsVizy(FieldLayout $layout): bool
+    {
+        foreach ($layout->getCustomFieldElements() as $placement) {
+            if ($placement->getField() instanceof self) {
+                return true;
+            }
+        }
+
+        return false;
+    }
 
     /**
      * Normalizes both portable Project Config and raw condition-builder POST

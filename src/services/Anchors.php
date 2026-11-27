@@ -169,32 +169,9 @@ class Anchors extends Component
      * only trusted inside the same block of the owner's own source, never by lookup
      * alone, so a row and token borrowed from another element don't resolve here.
      */
-    public function getSourceRow(ElementInterface $row): ?Entry
+    public function getSourceRow(ElementInterface $row, ?MatrixAnchor $anchor = null): ?Entry
     {
-        if (!$row instanceof Entry || !$row->fieldId || !$row->uid) {
-            return null;
-        }
-
-        $anchor = $row->getOwner();
-
-        if (!$anchor instanceof MatrixAnchor) {
-            return null;
-        }
-
-        $parent = $anchor->getParentOwner();
-        $vizyField = Craft::$app->getFields()->getFieldById($anchor->vizyFieldId);
-
-        if (!$parent || !$vizyField instanceof VizyField) {
-            return null;
-        }
-
-        $sourceOwner = $parent->duplicateOf ?? ($parent->getIsDerivative() ? $parent->getCanonical() : null);
-
-        if (!$sourceOwner || $sourceOwner->id === $parent->id) {
-            return null;
-        }
-
-        $sourceAnchor = $this->getAnchor($sourceOwner, $vizyField, $anchor->blockInstanceId, null, $anchor->documentKey ?: null);
+        $sourceAnchor = $this->_sourceAnchor($row, $anchor);
 
         if (!$sourceAnchor) {
             return null;
@@ -207,6 +184,31 @@ class Anchors extends Component
             ->siteId($row->siteId)
             ->status(null)
             ->one();
+    }
+
+    /**
+     * The enabled saved rows of the same Matrix field in the block a draft's row
+     * was copied from. Vizy copies rows into a draft with new UIDs, so a row the
+     * editor didn't re-post under its saved UID can only be traced this far.
+     *
+     * @return Entry[]
+     */
+    public function getSourceRows(ElementInterface $row, ?MatrixAnchor $anchor = null): array
+    {
+        $sourceAnchor = $this->_sourceAnchor($row, $anchor);
+
+        if (!$sourceAnchor) {
+            return [];
+        }
+
+        $rows = Entry::find()
+            ->ownerId($sourceAnchor->id)
+            ->fieldId($row->fieldId)
+            ->siteId($row->siteId)
+            ->status(null)
+            ->all();
+
+        return array_values(array_filter($rows, static fn(Entry $source): bool => $source->enabled && $source->getEnabledForSite()));
     }
 
     public function ensureAnchor(
@@ -841,6 +843,34 @@ class Anchors extends Component
 
     // Private Methods
     // =========================================================================
+
+    private function _sourceAnchor(ElementInterface $row, ?MatrixAnchor $anchor): ?MatrixAnchor
+    {
+        if (!$row instanceof Entry || !$row->fieldId || !$row->uid) {
+            return null;
+        }
+
+        $anchor ??= $row->getOwner();
+
+        if (!$anchor instanceof MatrixAnchor) {
+            return null;
+        }
+
+        $parent = $anchor->getParentOwner();
+        $vizyField = Craft::$app->getFields()->getFieldById($anchor->vizyFieldId);
+
+        if (!$parent || !$vizyField instanceof VizyField) {
+            return null;
+        }
+
+        $sourceOwner = $parent->duplicateOf ?? ($parent->getIsDerivative() ? $parent->getCanonical() : null);
+
+        if (!$sourceOwner || $sourceOwner->id === $parent->id) {
+            return null;
+        }
+
+        return $this->getAnchor($sourceOwner, $vizyField, $anchor->blockInstanceId, null, $anchor->documentKey ?: null);
+    }
 
     /**
      * A stored UID proves reference shape, not authority over another owner.
