@@ -197,3 +197,59 @@ it('copies Matrix Blocks nested three Matrix rows deep into a draft', function()
     expect(nestedCopyLabels($f, $deepRows))->toBe(['Deep A'])
         ->and(array_intersect(nestedCopyIds($deepRows), nestedCopyIds($canonicalDeepRows)))->toBe([]);
 });
+
+it('saves the CP\'s first post of a row whose Vizy field holds a Matrix Block when it forks the draft', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, ['Inner A']]]))]);
+    $row = $f->rows($uid, $owner)[0];
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true);
+
+    // The form was rendered from the canonical entry: the row's Vizy content names the canonical row's inner anchor.
+    $body = $row->getFieldValue($f->rowVizy->handle)->toArray();
+    $body['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($row, $f->rowVizy);
+    $document = $draft->getFieldValue($f->field->handle)->toArray();
+    $document['content'][0]['attrs']['fieldSlots'][$f->placementUid] = [
+        'entries' => ['uid:' . $row->uid => ['type' => $f->rowType->handle, 'enabled' => '1', 'fields' => [
+            $f->text->handle => 'Outer edited',
+            $f->rowVizy->handle => Json::encode($body),
+        ]]],
+        'sortOrder' => [$row->uid],
+    ];
+    $draft->setFieldValue($f->field->handle, $document);
+    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    $draft = $f->reload($draft);
+
+    expect(nestedCopyLabels($f, $f->rows($uid, $draft)))->toBe(['Outer edited'])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $draft, $uid, $innerUid)))->toBe(['Inner A'])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $owner, $uid, $innerUid)))->toBe(['Inner A']);
+});
+
+it('saves a later post of a row whose Vizy field holds a Matrix Block when the draft was forked earlier', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, ['Inner A']]]))]);
+    $row = $f->rows($uid, $owner)[0];
+    // A title edit forks the draft first, so this post is the page's second, in a later request.
+    $draft = $f->reload(Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true));
+
+    $body = $row->getFieldValue($f->rowVizy->handle)->toArray();
+    $body['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($row, $f->rowVizy);
+    $document = $draft->getFieldValue($f->field->handle)->toArray();
+    $document['content'][0]['attrs']['fieldSlots'][$f->placementUid] = [
+        'entries' => ['uid:' . $row->uid => ['type' => $f->rowType->handle, 'enabled' => '1', 'fields' => [
+            $f->text->handle => 'Outer edited',
+            $f->rowVizy->handle => Json::encode($body),
+        ]]],
+        'sortOrder' => [$row->uid],
+    ];
+    $draft->setFieldValue($f->field->handle, $document);
+    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    $draft = $f->reload($draft);
+
+    expect(nestedCopyLabels($f, $f->rows($uid, $draft)))->toBe(['Outer edited'])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $draft, $uid, $innerUid)))->toBe(['Inner A'])
+        ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $owner, $uid, $innerUid)))->toBe(['Inner A']);
+});

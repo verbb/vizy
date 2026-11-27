@@ -550,8 +550,8 @@ it('keeps grandfathered content in an unchanged Vizy Matrix row when a title-onl
     expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
     $draftRow = $f->rows($uid, $f->reload($draft))[0];
 
-    // Vizy copies the rows into the draft with new UIDs.
-    expect($draftRow->uid)->not->toBe($row->uid);
+    // Vizy copies the rows into the draft under their saved UIDs, which the editor keeps posting.
+    expect($draftRow->uid)->toBe($row->uid);
 
     expect(draftMatrixLiveErrors($draft))->toBe('[]');
     $applied = Craft::$app->getDrafts()->applyDraft($f->reload($draft));
@@ -683,7 +683,7 @@ it('trusts a row copied into a draft as far as every published row in its field'
     [$draftFirst] = $f->rows($uid, $f->reload($draft));
     $baseline = Vizy::$plugin->getContentBaselines()->document($draftFirst, $f->rowVizy)?->toArray();
 
-    expect($draftFirst->uid)->not->toBe($first->uid)
+    expect($draftFirst->uid)->toBe($first->uid)
         ->and(json_encode($baseline))->toContain('First heading')
         ->and(json_encode($baseline))->toContain('Second heading')
         ->and(draftMatrixLiveErrors($draft))->toBe('[]');

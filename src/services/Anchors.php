@@ -40,6 +40,8 @@ class Anchors extends Component
     /** @var array<string, array<string, string>> Target row UIDs by copy key and source row UID, for the current transaction. */
     private array $_copyRowUids = [];
     private bool $_copyRowUidsClearScheduled = false;
+    /** @var array<string, true> UIDs this process generated for copied rows. */
+    private array $_copyRowUidSet = [];
 
 
     // Public Methods
@@ -169,10 +171,10 @@ class Anchors extends Component
     /**
      * Find the saved row a draft's Matrix row was submitted from.
      *
-     * A draft's anchor holds independent rows, so a row posted under its saved UID
-     * is created as a new element with no canonical or duplicate link. That UID is
-     * only trusted inside the same block of the owner's own source, never by lookup
-     * alone, so a row and token borrowed from another element don't resolve here.
+     * A draft's anchor holds independent rows with no canonical or duplicate link,
+     * which keep their saved rows' UIDs. That UID is only trusted inside the same
+     * block of the owner's own source, never by lookup alone, so a row and token
+     * borrowed from another element don't resolve here.
      */
     public function getSourceRow(ElementInterface $row, ?MatrixAnchor $anchor = null): ?Entry
     {
@@ -194,8 +196,7 @@ class Anchors extends Component
     /**
      * The saved rows of the same Matrix field in the block a draft's row was
      * copied from, including disabled rows, which get the field's authoring
-     * policy when they're saved. Vizy copies rows into a draft with new UIDs, so
-     * a row the editor didn't re-post under its saved UID can only be traced
+     * policy when they're saved. A row added in the draft can only be traced
      * this far.
      *
      * @return Entry[]
@@ -437,9 +438,28 @@ class Anchors extends Component
 
     public function copyMatrixField(Matrix $field, MatrixAnchor $source, MatrixAnchor $target): void
     {
-        $payload = MatrixHelper::independentCopyPayload($field, $source, "anchor/{$source->id}/{$target->id}/{$field->uid}");
-        $value = MatrixHelper::normalizeContent($field, $payload, $target);
+        $copyKey = "anchor/{$source->id}/{$target->id}/{$field->uid}";
+        $payload = MatrixHelper::independentCopyPayload($field, $source, $copyKey, $this->_isDraftCopy($source, $target));
+        $value = MatrixHelper::normalizeContent($field, $payload, $target, false);
         $this->saveMatrixField($field, $target, $value, false);
+    }
+
+    /**
+     * Whether rows are being copied into a draft of the entry they belong to.
+     *
+     * The editor keeps posting the rows it rendered from the canonical entry, keyed by their UIDs, until
+     * the page is reloaded. Draft copies keep those UIDs so every later post updates its copy. A copy with
+     * a new UID would be replaced by a new row holding only the posted fields, losing the values of
+     * fields the author can't see or edit.
+     */
+    private function _isDraftCopy(MatrixAnchor $source, MatrixAnchor $target): bool
+    {
+        $draft = $target->getParentOwner();
+
+        return $draft !== null
+            && $draft->getIsDraft()
+            && (int)$draft->getCanonicalId() === (int)$source->parentOwnerId
+            && (int)$draft->id !== (int)$source->parentOwnerId;
     }
 
     /**
@@ -452,7 +472,7 @@ class Anchors extends Component
         $db = Craft::$app->getDb();
 
         if (!$db->getTransaction()?->getIsActive()) {
-            return StringHelper::UUID();
+            return $this->newCopyRowUid();
         }
 
         if (!$this->_copyRowUidsClearScheduled) {
@@ -470,7 +490,47 @@ class Anchors extends Component
             $db->on(Connection::EVENT_ROLLBACK_TRANSACTION, $rollback);
         }
 
-        return $this->_copyRowUids[$copyKey][$sourceRowUid] ??= StringHelper::UUID();
+        return $this->_copyRowUids[$copyKey][$sourceRowUid] ??= $this->newCopyRowUid();
+    }
+
+    /**
+     * A UID for a copied row. Content keyed only by such UIDs was built by Vizy in this process,
+     * since nothing outside it can know them, so it's a copy rather than posted rows.
+     */
+    public function newCopyRowUid(): string
+    {
+        $uid = StringHelper::UUID();
+        $this->_copyRowUidSet[$uid] = true;
+
+        return $uid;
+    }
+
+    /**
+     * Whether Matrix content is a copy Vizy built in this process, whose rows keep every field.
+     */
+    public function isCopyPayload(mixed $content): bool
+    {
+        if (is_string($content) && Json::isJsonObject($content)) {
+            $content = Json::decode($content);
+        }
+
+        if (!is_array($content)) {
+            return false;
+        }
+
+        $keys = array_keys(MatrixHelper::isCraft5MatrixContent($content) ? (is_array($content['entries']) ? $content['entries'] : []) : $content);
+
+        if ($keys === []) {
+            return false;
+        }
+
+        foreach ($keys as $key) {
+            if (!isset($this->_copyRowUidSet[StringHelper::removeLeft((string)$key, 'uid:')])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     public function repairDuplicateMatrixEntries(Matrix $field, MatrixAnchor $anchor): void
@@ -766,6 +826,12 @@ class Anchors extends Component
             return null;
         }
 
+        // A copied Matrix row's Vizy content can name the anchor of the row it was copied from, because the CP
+        // rendered it before the copy existed. The copy holds its own copy of that anchor for the same Block.
+        if ($owner instanceof Entry && (int)$this->getSourceRow($owner)?->id === (int)$record['parentOwnerId']) {
+            return $this->getAnchor($owner, $field, $blockUid, null, $documentKey);
+        }
+
         $anchor = MatrixAnchor::find()
             ->id($record['id'])
             ->siteId($owner->siteId)
@@ -885,6 +951,12 @@ class Anchors extends Component
         }
 
         $anchor ??= $row->getOwner();
+
+        // Validation gives posted rows the Block element as their owner, which shares its anchor's ID.
+        if ($anchor instanceof Block) {
+            $anchor = $anchor->getMatrixAnchor()
+                ?? ($anchor->id ? MatrixAnchor::find()->id($anchor->id)->siteId($row->siteId)->status(null)->one() : null);
+        }
 
         if (!$anchor instanceof MatrixAnchor) {
             return null;

@@ -40,7 +40,11 @@ class Matrix
         }, null, \craft\fields\Matrix::class)($field);
     }
 
-    public static function normalizeContent(\craft\fields\Matrix $field, mixed $content, ElementInterface $owner): mixed
+    /**
+     * Normalize posted Matrix content. Pass `$fromRequest = false` for Vizy's own copies, so they keep every
+     * field rather than only those the current user can see and edit.
+     */
+    public static function normalizeContent(\craft\fields\Matrix $field, mixed $content, ElementInterface $owner, bool $fromRequest = true): mixed
     {
         if (is_string($content) && Json::isJsonObject($content)) {
             $content = Json::decode($content);
@@ -52,7 +56,9 @@ class Matrix
         $content = self::sanitizeMatrixContent($field, $content, $owner);
 
         if (self::isCraft5MatrixContent($content)) {
-            return $field->normalizeValueFromRequest(self::ensureSortOrder($content), $owner);
+            return $fromRequest
+                ? $field->normalizeValueFromRequest(self::ensureSortOrder($content), $owner)
+                : $field->normalizeValue(self::ensureSortOrder($content), $owner);
         }
 
         return $field->normalizeValue($content, $owner);
@@ -169,7 +175,8 @@ class Matrix
     }
 
     /**
-     * Copy an anchor's rows as a payload for another anchor, with fresh UIDs.
+     * Copy an anchor's rows as a payload for another anchor, with fresh UIDs, or the source rows' UIDs
+     * when `$keepRowUids` is set for a draft of the rows' owner.
      *
      * The copied rows are new entries with no link to their source, so a Block with Matrix content
      * in a row's Vizy field can't keep referencing the source row's anchor. Those rows are embedded
@@ -179,7 +186,7 @@ class Matrix
      * every pass in the transaction gives a source row the same target UID, so later passes add their
      * site's content to the rows the first pass created instead of replacing them.
      */
-    public static function independentCopyPayload(\craft\fields\Matrix $field, MatrixAnchor $anchor, ?string $copyKey = null): mixed
+    public static function independentCopyPayload(\craft\fields\Matrix $field, MatrixAnchor $anchor, ?string $copyKey = null, bool $keepRowUids = false): mixed
     {
         $query = self::nestedEntryQuery($field, $anchor);
         $rows = $query->all();
@@ -214,7 +221,7 @@ class Matrix
 
         foreach ($rows as $row) {
             if (isset($serialized[$row->id])) {
-                $uid = Vizy::$plugin->getAnchors()->copyRowUid($copyKey, $row->uid);
+                $uid = $keepRowUids ? $row->uid : Vizy::$plugin->getAnchors()->copyRowUid($copyKey, $row->uid);
                 $copy[$uid] = ['uid' => $uid] + $serialized[$row->id];
             }
         }
@@ -252,7 +259,7 @@ class Matrix
                     continue;
                 }
 
-                $newUid = StringHelper::UUID();
+                $newUid = Vizy::$plugin->getAnchors()->newCopyRowUid();
                 $uidMap[(string)$entryKey] = $newUid;
 
                 if (str_starts_with((string)$entryKey, 'uid:')) {
@@ -289,7 +296,7 @@ class Matrix
                 continue;
             }
 
-            $newUid = StringHelper::UUID();
+            $newUid = Vizy::$plugin->getAnchors()->newCopyRowUid();
             unset($block['id'], $block['ownerId']);
             $block['uid'] = $newUid;
             $next[$newUid] = $block;

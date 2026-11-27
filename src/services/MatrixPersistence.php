@@ -36,6 +36,7 @@ final class MatrixPersistence extends Component
         if (!isset($canonical['content']) || !is_array($canonical['content'])) {
             return;
         }
+
         $canonical['content'] = $this->_syncNodes($document, $canonical['content'], 'content');
     }
 
@@ -56,6 +57,7 @@ final class MatrixPersistence extends Component
             if (!$field instanceof Matrix) {
                 continue;
             }
+
             $this->_syncMatrixPlacement(
                 $document,
                 $block,
@@ -77,6 +79,7 @@ final class MatrixPersistence extends Component
             if (!is_array($node)) {
                 continue;
             }
+
             $path = "{$basePath}.{$index}";
 
             if (($node['type'] ?? null) === 'vizyBlock') {
@@ -93,17 +96,20 @@ final class MatrixPersistence extends Component
                         if (is_a($field, 'verbb\\hyper\\fields\\HyperField') && method_exists($field, 'serializeValueForDb')) {
                             $host = $document->blockElement($block);
                             $node['attrs']['fieldSlots'][$placement->uid] = $field->serializeValueForDb($host->getFieldValue($field->handle), $host);
+
                             continue;
                         }
 
                         if (!$field instanceof VizyField) {
                             continue;
                         }
+
                         $raw = $node['attrs']['fieldSlots'][$placement->uid] ?? null;
 
                         if (!DocumentWalk::isHostedEnvelope($raw)) {
                             continue;
                         }
+
                         $nested = Vizy::$plugin->getDocuments()->normalizeValue(
                             $raw,
                             $document->blockElement($block),
@@ -119,6 +125,7 @@ final class MatrixPersistence extends Component
             if (is_array($node['content'] ?? null)) {
                 $node['content'] = $this->_syncNodes($document, $node['content'], "{$path}.content");
             }
+
             $nodes[$index] = $node;
         }
 
@@ -143,6 +150,7 @@ final class MatrixPersistence extends Component
         if (!$owner || !$vizyField || !$owner->id) {
             throw new RuntimeException('Matrix persistence requires a saved Vizy owner.');
         }
+
         $documentKey = $document->anchorDocumentKey();
         $priorAnchor = Vizy::$plugin->getAnchors()->getAnchor($owner, $vizyField, $block->uid(), null, $documentKey);
         $referencedAnchor = $block->matrixAnchorUid()
@@ -191,12 +199,16 @@ final class MatrixPersistence extends Component
                     Vizy::$plugin->getAnchors()->copyMatrixField($field, $source, $anchor);
                 }
             }
+
             Vizy::$plugin->getAnchors()->repairDuplicateMatrixEntries($field, $anchor);
+
             return;
         }
 
         $content = $block->rawFieldValue($placementUid);
-        $fieldValue = MatrixHelper::normalizeContent($field, $content, $anchor);
+        // Rows Vizy copied keep every field. Posted rows only set the fields the user can see and edit.
+        $isCopy = Vizy::$plugin->getAnchors()->isCopyPayload($content);
+        $fieldValue = MatrixHelper::normalizeContent($field, $content, $anchor, !$isCopy);
 
         Vizy::$plugin->getAnchors()->saveMatrixField($field, $anchor, $fieldValue, false);
 

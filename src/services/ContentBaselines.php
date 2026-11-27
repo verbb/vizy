@@ -227,6 +227,12 @@ final class ContentBaselines extends Component
             return $this->documents[$key];
         }
 
+        // Each Vizy Matrix row in a draft may reuse anything already published in its field, which includes
+        // the saved row it was copied from or re-posted under.
+        if ($this->_isDraftRow($owner)) {
+            return $this->_unmappedRowDocument($owner, $field, $key);
+        }
+
         $baselineOwner = $this->_persistedBaselineOwner($owner);
 
         if (!$baselineOwner) {
@@ -398,11 +404,20 @@ final class ContentBaselines extends Component
     }
 
     /**
-     * A Vizy Matrix row that only exists in a draft, or that Vizy copied into the
-     * draft with a new UID, has no saved row of its own to trust. It's trusted as
-     * far as the saved rows of the same field in the block it came from, which
-     * only lets it keep content that's already published there.
+     * A Vizy Matrix row in a draft, whether Vizy copied it from a saved row, the
+     * editor re-posted it or it only exists in the draft, is trusted as far as the
+     * saved rows of the same field in the block it came from, which only lets it
+     * keep content that's already published there.
      */
+    private function _isDraftRow(ElementInterface $owner): bool
+    {
+        return $owner instanceof Entry
+            && $owner->id
+            && !$owner->getIsDerivative()
+            && $this->_rowAnchor($owner) !== null
+            && $this->_isDraftOwned($owner);
+    }
+
     private function _unmappedRowDocument(ElementInterface $owner, VizyField $field, string $key): ?VizyDocument
     {
         if (!$owner instanceof Entry || !$owner->id || $owner->getIsDerivative() || !$this->_isDraftOwned($owner)) {

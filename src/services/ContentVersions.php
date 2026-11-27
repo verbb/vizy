@@ -73,8 +73,8 @@ final class ContentVersions extends Component
             return;
         }
 
-        // The first autosave recreates submitted Matrix rows on the draft's anchor.
-        // Their tokens still name the saved row, which the checks below compare against.
+        // A draft's Matrix rows keep their saved rows' UIDs, and the editor's tokens
+        // still name the saved row, which the checks below compare against.
         if ($sourceId !== (int)$owner->id && $sourceId !== (int)$owner->getCanonicalId()
             && $sourceId !== (int)($owner->duplicateOf?->id)
             && $sourceId !== (int)Vizy::$plugin->getAnchors()->getSourceRow($owner)?->id) {
