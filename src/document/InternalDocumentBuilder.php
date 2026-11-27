@@ -21,6 +21,7 @@ final class InternalDocumentBuilder
     private array $working;
     private \Closure $schemaValidator;
     private int $copySequence = 0;
+    private ?string $copyKey = null;
 
 
     // Public Methods
@@ -176,8 +177,10 @@ final class InternalDocumentBuilder
      *
      * @internal Copies of Matrix rows, whose Vizy content can't reference anchors owned by the source row.
      */
-    public function materializeMatrixForIndependentCopy(): self
+    public function materializeMatrixForIndependentCopy(?string $copyKey = null): self
     {
+        $this->copyKey = $copyKey;
+
         return $this->_atomic('materializeMatrixForIndependentCopy', null, function(): void {
             $this->working['content'] = $this->_materializeNodes(
                 is_array($this->working['content'] ?? null) ? $this->working['content'] : [],
@@ -328,13 +331,17 @@ final class InternalDocumentBuilder
 
         if ($type === 'vizyBlock') {
             $oldUid = (string)($node['attrs']['blockUid'] ?? '');
-            // Materialize Matrix blobs before clearing ownership so the copy can
-            // persist independent nested Entries on a new MatrixAnchor.
-            $this->_materializeMatrixForIndependentCopy($node, $oldUid, $contextField, $contextDocumentKey);
-
             $newUid = $sharedMap === null
                 ? $this->uidFactory->uid("{$key}.block.{$oldUid}")
                 : ($sharedMap[$oldUid] ??= $this->uidFactory->uid("ownerDuplicate.block.{$oldUid}"));
+
+            // Materialize Matrix blobs before clearing ownership so the copy can
+            // persist independent nested Entries on a new MatrixAnchor. An owner
+            // duplicate's site copies share Block UIDs, so key its row copies by them.
+            $this->copyKey = $sharedMap === null ? null : "duplicate/{$newUid}";
+            $this->_materializeMatrixForIndependentCopy($node, $oldUid, $contextField, $contextDocumentKey);
+            $this->copyKey = null;
+
             $node['attrs']['blockUid'] = $newUid;
 
             if ($rootUid === '') {
@@ -523,7 +530,11 @@ final class InternalDocumentBuilder
             }
 
             $anchor->setFieldLayout($layout);
-            $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::independentCopyPayload($field, $anchor);
+            $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::independentCopyPayload(
+                $field,
+                $anchor,
+                $this->copyKey === null ? null : "{$this->copyKey}/{$oldBlockUid}/{$anchor->id}/{$placement->uid}",
+            );
         }
     }
 

@@ -24,9 +24,11 @@ it('keeps repeated Matrix blocks independent through reorder delete clear and om
     [$one, $two] = $f->rows($first);
     $neighbour = $f->rows($second)[0];
     $payload = ['entries' => [], 'sortOrder' => [$two->id, $one->id]];
+
     foreach ([$two, $one] as $row) {
         $payload['entries'][$row->id] = ['type' => $f->rowType->handle, 'fields' => [$f->text->handle => $row->getFieldValue($f->text->handle)]];
     }
+
     $owner = $f->save([$f->block($second), $f->block($first, $payload)], $owner);
     expect(array_column($f->rows($first), 'id'))->toBe([$two->id, $one->id])
         ->and($f->rows($second)[0]->id)->toBe($neighbour->id);
@@ -154,6 +156,7 @@ it('repairs a historical duplicate that persisted another owner\'s Matrix anchor
     $historical->on(Entry::EVENT_AFTER_PROPAGATE, $reject);
     Vizy::$plugin->getContentBaselines()->trust($historical, $f->field, $candidate);
     Vizy::$plugin->getAnchors()->trustMigrationReferences($historical, $f->field, $candidate);
+
     try {
         expect(fn() => Craft::$app->getElements()->saveElement($historical))
             ->toThrow(RuntimeException::class, 'Reject historical anchor repair');
@@ -162,6 +165,7 @@ it('repairs a historical duplicate that persisted another owner\'s Matrix anchor
         Vizy::$plugin->getContentBaselines()->forget($historical, $f->field);
         $historical->off(Entry::EVENT_AFTER_PROPAGATE, $reject);
     }
+
     expect(Vizy::$plugin->getAnchors()->getAnchor($historical, $f->field, $uid))->toBeNull()
         ->and($f->rows($uid, $sourceOwner)[0]->id)->toBe($sourceRow->id);
 
@@ -170,6 +174,7 @@ it('repairs a historical duplicate that persisted another owner\'s Matrix anchor
     $candidate = Vizy::$plugin->getDocuments()->normalizeValue($sourceDocument, $historical, $f->field);
     Vizy::$plugin->getContentBaselines()->trust($historical, $f->field, $candidate);
     Vizy::$plugin->getAnchors()->trustMigrationReferences($historical, $f->field, $candidate);
+
     try {
         expect(Craft::$app->getElements()->saveElement($historical))->toBeTrue();
     } finally {
@@ -382,3 +387,82 @@ it('trashes and restores site-specific Matrix rows with their owner', function()
         ->and($f->rows($uid, $ownerA)[0]->id)->toBe($rows[0]->id)
         ->and($f->rows($uid, $ownerB)[0]->id)->toBe($rows[1]->id);
 });
+
+it('keeps each site\'s Matrix row content when an owner is drafted, published or duplicated', function(string $operation) {
+    [$siteA, $siteB] = VizyFixtureFactory::ensureSites(2);
+    // A shared Vizy document, so both sites hold the same Block; the row text is translated per site.
+    $f = new MatrixSupportFixture(fieldTranslationMethod: \craft\base\Field::TRANSLATION_METHOD_NONE);
+    $ownerA = $f->save([$f->block(StringHelper::UUID(), $f->payload(['EN']))]);
+    $ownerB = Entry::find()->id($ownerA->id)->siteId($siteB->id)->status(null)->one();
+    $rows = fn(Entry $owner) => $f->rows($f->reload($owner)->getFieldValue($f->field->handle)->blocks()[0]->uid(), $owner);
+    $texts = fn(Entry $owner) => array_map(fn($row) => $row->getFieldValue($f->text->handle), $rows($owner));
+    $rowB = $rows($ownerB)[0];
+    $rowB->setFieldValue($f->text->handle, 'DE');
+    expect(Craft::$app->getElements()->saveElement($rowB))->toBeTrue();
+
+    $onSite = fn(Entry $owner, int $siteId) => Entry::find()->id($owner->id)->siteId($siteId)
+        ->status(null)->drafts(null)->provisionalDrafts(null)->one();
+
+    // Craft keeps one row element per row across both sites, with per-site text.
+    expect($texts($ownerA))->toBe(['EN'])
+        ->and($texts($ownerB))->toBe(['DE']);
+
+    $target = match ($operation) {
+        'createDraft' => Craft::$app->getDrafts()->createDraft($f->reload($ownerA)),
+        'applyDraft' => Craft::$app->getDrafts()->applyDraft(Craft::$app->getDrafts()->createDraft($f->reload($ownerA))),
+        'duplicateElement' => Craft::$app->getElements()->duplicateElement($f->reload($ownerA), ['title' => 'Copied article']),
+    };
+
+    expect($texts($onSite($target, $siteA->id)))->toBe(['EN'])
+        ->and($texts($onSite($target, $siteB->id)))->toBe(['DE']);
+})->with(['createDraft', 'applyDraft', 'duplicateElement']);
+
+it('keeps each site\'s content in Matrix rows nested in a Matrix row\'s Vizy field when an owner is drafted, published or duplicated', function(string $operation) {
+    [$siteA, $siteB] = VizyFixtureFactory::ensureSites(2);
+    $f = new MatrixSupportFixture(fieldTranslationMethod: \craft\base\Field::TRANSLATION_METHOD_NONE, rowVizy: true);
+    $f->rowVizy->blockTypePickerGroups = [['name' => 'Content', 'blockTypeUids' => [$f->blockType->uid]]];
+    expect(Craft::$app->getFields()->saveField($f->rowVizy))->toBeTrue();
+    Craft::$app->getFields()->refreshFields();
+    expect(Craft::$app->getFields()->saveLayout($f->rowType->getFieldLayout()))->toBeTrue();
+    Craft::$app->getEntries()->refreshEntryTypes();
+    $innerUid = StringHelper::UUID();
+    $rowUid = StringHelper::UUID();
+    $ownerA = $f->save([$f->block(StringHelper::UUID(), [
+        'entries' => [$rowUid => ['type' => $f->rowType->handle, 'enabled' => '1', 'fields' => [
+            $f->text->handle => 'Outer',
+            $f->rowVizy->handle => \craft\helpers\Json::encode([
+                'type' => 'doc',
+                'attrs' => ['schemaVersion' => 2],
+                'content' => [$f->block($innerUid, $f->payload(['EN']))],
+            ]),
+        ]]],
+        'sortOrder' => [$rowUid],
+    ])]);
+    $ownerB = Entry::find()->id($ownerA->id)->siteId($siteB->id)->status(null)->one();
+    $innerRows = function(Entry $owner) use ($f, $innerUid): array {
+        $owner = $f->reload($owner);
+        $row = $f->rows($owner->getFieldValue($f->field->handle)->blocks()[0]->uid(), $owner)[0];
+        $document = $row->getFieldValue($f->rowVizy->handle);
+
+        return $document->blockElement($document->findBlock($innerUid))->getFieldValue($f->matrix->handle)->all();
+    };
+    $texts = fn(Entry $owner) => array_map(fn($row) => $row->getFieldValue($f->text->handle), $innerRows($owner));
+    $innerB = $innerRows($ownerB)[0];
+    $innerB->setFieldValue($f->text->handle, 'DE');
+    expect(Craft::$app->getElements()->saveElement($innerB))->toBeTrue();
+
+    $onSite = fn(Entry $owner, int $siteId) => Entry::find()->id($owner->id)->siteId($siteId)
+        ->status(null)->drafts(null)->provisionalDrafts(null)->one();
+
+    expect($texts($ownerA))->toBe(['EN'])
+        ->and($texts($ownerB))->toBe(['DE']);
+
+    $target = match ($operation) {
+        'createDraft' => Craft::$app->getDrafts()->createDraft($f->reload($ownerA)),
+        'applyDraft' => Craft::$app->getDrafts()->applyDraft(Craft::$app->getDrafts()->createDraft($f->reload($ownerA))),
+        'duplicateElement' => Craft::$app->getElements()->duplicateElement($f->reload($ownerA), ['title' => 'Copied nested article']),
+    };
+
+    expect($texts($onSite($target, $siteA->id)))->toBe(['EN'])
+        ->and($texts($onSite($target, $siteB->id)))->toBe(['DE']);
+})->with(['createDraft', 'applyDraft', 'duplicateElement']);

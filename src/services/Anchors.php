@@ -16,11 +16,13 @@ use Craft;
 use craft\base\Component;
 use craft\base\Element;
 use craft\base\ElementInterface;
+use craft\db\Connection;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
 use craft\fields\Matrix;
 use craft\helpers\Json;
+use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 
 use yii\base\Event;
@@ -35,6 +37,9 @@ class Anchors extends Component
     // =========================================================================
 
     private array $trustedMigrationReferences = [];
+    /** @var array<string, array<string, string>> Target row UIDs by copy key and source row UID, for the current transaction. */
+    private array $_copyRowUids = [];
+    private bool $_copyRowUidsClearScheduled = false;
 
 
     // Public Methods
@@ -432,9 +437,40 @@ class Anchors extends Component
 
     public function copyMatrixField(Matrix $field, MatrixAnchor $source, MatrixAnchor $target): void
     {
-        $payload = MatrixHelper::independentCopyPayload($field, $source);
+        $payload = MatrixHelper::independentCopyPayload($field, $source, "anchor/{$source->id}/{$target->id}/{$field->uid}");
         $value = MatrixHelper::normalizeContent($field, $payload, $target);
         $this->saveMatrixField($field, $target, $value, false);
+    }
+
+    /**
+     * The UID a source row gets in a copy, the same for every pass of that copy in the current transaction.
+     *
+     * Outside a transaction every call gives a new UID, as copies did before.
+     */
+    public function copyRowUid(string $copyKey, string $sourceRowUid): string
+    {
+        $db = Craft::$app->getDb();
+
+        if (!$db->getTransaction()?->getIsActive()) {
+            return StringHelper::UUID();
+        }
+
+        if (!$this->_copyRowUidsClearScheduled) {
+            // Clear once the outermost transaction ends, so a later copy in the same request starts fresh.
+            $this->_copyRowUidsClearScheduled = true;
+            $commit = $rollback = null;
+            $clear = function() use ($db, &$commit, &$rollback): void {
+                $db->off(Connection::EVENT_COMMIT_TRANSACTION, $commit);
+                $db->off(Connection::EVENT_ROLLBACK_TRANSACTION, $rollback);
+                $this->_copyRowUids = [];
+                $this->_copyRowUidsClearScheduled = false;
+            };
+            $commit = $rollback = $clear;
+            $db->on(Connection::EVENT_COMMIT_TRANSACTION, $commit);
+            $db->on(Connection::EVENT_ROLLBACK_TRANSACTION, $rollback);
+        }
+
+        return $this->_copyRowUids[$copyKey][$sourceRowUid] ??= StringHelper::UUID();
     }
 
     public function repairDuplicateMatrixEntries(Matrix $field, MatrixAnchor $anchor): void

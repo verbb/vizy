@@ -174,8 +174,12 @@ class Matrix
      * The copied rows are new entries with no link to their source, so a Block with Matrix content
      * in a row's Vizy field can't keep referencing the source row's anchor. Those rows are embedded
      * in the copy instead, at any depth.
+     *
+     * Craft saves a copied owner once per site, and each pass copies the rows again. With a `$copyKey`,
+     * every pass in the transaction gives a source row the same target UID, so later passes add their
+     * site's content to the rows the first pass created instead of replacing them.
      */
-    public static function independentCopyPayload(\craft\fields\Matrix $field, MatrixAnchor $anchor): mixed
+    public static function independentCopyPayload(\craft\fields\Matrix $field, MatrixAnchor $anchor, ?string $copyKey = null): mixed
     {
         $query = self::nestedEntryQuery($field, $anchor);
         $rows = $query->all();
@@ -196,12 +200,28 @@ class Matrix
 
                 if ($document instanceof VizyDocument && self::_hasAnchoredBlocks($document)) {
                     $builder = new InternalDocumentBuilder($document, static fn() => true, new DeterministicUidFactory("row-copy:{$row->uid}"));
-                    $serialized[$row->id]['fields'][$rowField->handle] = $builder->materializeMatrixForIndependentCopy()->commit()->toArray();
+                    $rowCopyKey = $copyKey === null ? null : $copyKey . '/' . Vizy::$plugin->getAnchors()->copyRowUid($copyKey, $row->uid) . '/' . $rowField->uid;
+                    $serialized[$row->id]['fields'][$rowField->handle] = $builder->materializeMatrixForIndependentCopy($rowCopyKey)->commit()->toArray();
                 }
             }
         }
 
-        return self::payloadForIndependentCopy($serialized);
+        if ($copyKey === null) {
+            return self::payloadForIndependentCopy($serialized);
+        }
+
+        $copy = [];
+
+        foreach ($rows as $row) {
+            if (isset($serialized[$row->id])) {
+                $uid = Vizy::$plugin->getAnchors()->copyRowUid($copyKey, $row->uid);
+                $copy[$uid] = ['uid' => $uid] + $serialized[$row->id];
+            }
+        }
+
+        // Keyed by UUID, sanitizeMatrixContent() turns these into Craft's `uid:` keys, which update the
+        // target's existing rows and give new rows that UID.
+        return $copy;
     }
 
     /**

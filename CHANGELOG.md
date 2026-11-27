@@ -17,6 +17,7 @@
 - Fixed attributes added to a Table node, such as a class from the `modifyTag` event or a stored `class` or `id`, also being added to its `<tbody>`. ([#355](https://github.com/verbb/vizy/issues/355))
 - Fixed `getBlockSummaries()->getSummary()` and `getSummaries()` throwing an error for blocks with an asset selected in an Assets field.
 - Fixed entries with a Vizy field inside a Matrix row in a Vizy block failing to save, autosave, create drafts or duplicate when that Vizy field held a block with its own Matrix field.
+- Fixed creating, publishing or duplicating a draft on multi-site installs replacing the translated content of Matrix rows in Vizy blocks with one site’s content.
 - Fixed a medium-severity content authorization vulnerability.
 - Fixed a low-severity content authorization vulnerability.
 
