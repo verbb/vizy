@@ -7,6 +7,7 @@ use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\MatrixSupportFixture;
+use Tests\Support\WebControllerHarness;
 use verbb\vizy\Vizy;
 
 beforeEach(function() {
@@ -14,8 +15,22 @@ beforeEach(function() {
 });
 
 afterEach(function() {
+    WebControllerHarness::endWebRequest();
     Vizy::$plugin->getContentBaselines()->clear();
 });
+
+/** Save a draft with a Vizy document posted through Craft's request path, as the CP does. */
+function nestedCopyPost(Entry $draft, \verbb\vizy\fields\VizyField $field, array $document): void
+{
+    WebControllerHarness::beginWebRequest(['fields' => [$field->handle => Json::encode($document)]], ensureAdmin: false);
+
+    try {
+        $draft->setFieldValuesFromRequest('fields');
+        expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    } finally {
+        WebControllerHarness::endWebRequest();
+    }
+}
 
 /**
  * A Matrix Block whose rows have a Vizy field that allows the same Matrix Block, so a row can hold
@@ -217,8 +232,7 @@ it('saves the CP\'s first post of a row whose Vizy field holds a Matrix Block wh
         ]]],
         'sortOrder' => [$row->uid],
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    nestedCopyPost($draft, $f->field, $document);
     $draft = $f->reload($draft);
 
     expect(nestedCopyLabels($f, $f->rows($uid, $draft)))->toBe(['Outer edited'])
@@ -245,8 +259,7 @@ it('saves a later post of a row whose Vizy field holds a Matrix Block when the d
         ]]],
         'sortOrder' => [$row->uid],
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    nestedCopyPost($draft, $f->field, $document);
     $draft = $f->reload($draft);
 
     expect(nestedCopyLabels($f, $f->rows($uid, $draft)))->toBe(['Outer edited'])

@@ -21,6 +21,7 @@
 - Fixed Matrix fields in Vizy blocks losing the values of fields an author can’t see or edit when the author edited their entries in a draft, or created a draft.
 - Fixed duplicating, copying or cutting a Vizy block with a Matrix field leaving the copy’s Matrix field empty, and cutting and pasting such a block deleting its Matrix entries. A block whose Matrix entries can’t be copied safely now shows a message instead.
 - Fixed pasting entries into a Matrix field inside a Vizy block saving them straight to the live entry, where they stayed after discarding changes. Pasted entries are now saved with the entry, and can also be pasted into blocks that haven’t been saved yet.
+- Fixed content saved by console commands, queue jobs or imports losing the values of fields with editability or visibility conditions on Matrix entries in Vizy blocks, on Craft 5.12 or later.
 - Fixed a medium-severity content authorization vulnerability.
 - Fixed a low-severity content authorization vulnerability.
 

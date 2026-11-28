@@ -30,7 +30,7 @@ final class DocumentSerializer
         }
 
         $canonical = $document->toArray();
-        unset($canonical['attrs']['_storageToken'], $canonical['attrs']['_editorId']);
+        unset($canonical['attrs']['_storageToken'], $canonical['attrs']['_editorId'], $canonical['attrs']['_fromRequest']);
 
         if ($persistMatrix) {
             Vizy::$plugin->getMatrixPersistence()->syncCanonicalTree($document, $canonical);
@@ -44,6 +44,7 @@ final class DocumentSerializer
         }
 
         $canonical['content'] = $this->_serializeNodes($document, $canonical['content'], 'content');
+
         return $canonical;
     }
 
@@ -86,6 +87,7 @@ final class DocumentSerializer
                         if ($field instanceof Matrix) {
                             continue;
                         }
+
                         $blockElement ??= $document->blockElement($block);
                         $hasRawValue = $block->hasRawFieldValue($placementUid);
 
@@ -100,13 +102,16 @@ final class DocumentSerializer
                                 if (!$hasRawValue) {
                                     continue;
                                 }
+
                                 throw new InvalidDocumentException(
                                     "Hosted Vizy field slot {$placementUid} did not normalize to a VizyDocument.",
                                 );
                             }
+
                             // Nested serialize is always pure here — Matrix sync
                             // already ran across the tree when persistMatrix was set.
                             $node['attrs']['fieldSlots'][$placementUid] = $this->serialize($nested, false);
+
                             continue;
                         }
 
@@ -117,6 +122,7 @@ final class DocumentSerializer
 
                         if (!$hasRawValue) {
                             $node['attrs']['fieldSlots'][$placementUid] = $serialized;
+
                             continue;
                         }
 
@@ -156,6 +162,7 @@ final class DocumentSerializer
                     array_unshift($content, ['type' => 'paragraph']);
                 }
             }
+
             $node['content'] = $content;
         }
 

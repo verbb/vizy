@@ -7,6 +7,7 @@ use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\MatrixSupportFixture;
+use Tests\Support\WebControllerHarness;
 use verbb\vizy\Vizy;
 
 beforeEach(function() {
@@ -14,8 +15,22 @@ beforeEach(function() {
 });
 
 afterEach(function() {
+    WebControllerHarness::endWebRequest();
     Vizy::$plugin->getContentBaselines()->clear();
 });
+
+/** Save a draft with a Vizy document posted through Craft's request path, as the CP does. */
+function forkedRowsPost(Entry $draft, \verbb\vizy\fields\VizyField $field, array $document): void
+{
+    WebControllerHarness::beginWebRequest(['fields' => [$field->handle => Json::encode($document)]], ensureAdmin: false);
+
+    try {
+        $draft->setFieldValuesFromRequest('fields');
+        expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    } finally {
+        WebControllerHarness::endWebRequest();
+    }
+}
 
 function forkedRowsDocument(string $text): string
 {
@@ -62,8 +77,7 @@ function forkedRowsPostToNewDraft(MatrixSupportFixture $f, Entry $canonical, str
         'entries' => $entries,
         'sortOrder' => array_map(static fn(Entry $row) => $row->uid, $canonicalRows),
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    forkedRowsPost($draft, $f->field, $document);
 
     return $f->reload($draft);
 }
@@ -118,8 +132,7 @@ it('still adds new rows and drops removed ones when the draft is forked by the e
         ],
         'sortOrder' => [$canonicalRows[1]->uid, $newUid],
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    forkedRowsPost($draft, $f->field, $document);
 
     expect(forkedRowsValues($f, $uid, $f->reload($draft)))->toBe([
         ['Row 2', 'Row 2 body'],
@@ -155,8 +168,7 @@ it('accepts the CP\'s first post of Matrix rows with their Vizy content when it 
         'entries' => $entries,
         'sortOrder' => array_map(static fn(Entry $row) => $row->uid, $canonicalRows),
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    forkedRowsPost($draft, $f->field, $document);
     $draft = $f->reload($draft);
 
     expect(forkedRowsValues($f, $uid, $draft))->toBe([
@@ -210,8 +222,7 @@ it('keeps unposted fields on a second Matrix edit in a later request', function(
         ],
         'sortOrder' => array_map(static fn(Entry $row) => $row->uid, $canonicalRows),
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    forkedRowsPost($draft, $f->field, $document);
 
     expect(forkedRowsValues($f, $uid, $f->reload($draft)))->toBe([
         ['Row 1 edited', 'Row 1 body'],
@@ -254,8 +265,7 @@ it('keeps unposted fields when another Block\'s Matrix is edited after the draft
         ]]],
         'sortOrder' => [$canonicalB[0]->uid],
     ];
-    $draft->setFieldValue($f->field->handle, $document);
-    expect(Craft::$app->getElements()->saveElement($draft))->toBeTrue(json_encode($draft->getErrors()));
+    forkedRowsPost($draft, $f->field, $document);
     $draft = $f->reload($draft);
 
     expect(forkedRowsValues($f, $uidB, $draft))->toBe([['B1 edited', 'B1 body']])

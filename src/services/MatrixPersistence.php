@@ -23,6 +23,13 @@ use RuntimeException;
  */
 final class MatrixPersistence extends Component
 {
+    // Properties
+    // =========================================================================
+
+    /** Whether the document being synced was submitted in a request, so its Matrix rows get Craft's per-user filtering. */
+    private bool $_fromRequest = false;
+
+
     // Public Methods
     // =========================================================================
 
@@ -31,13 +38,22 @@ final class MatrixPersistence extends Component
      * (including Hosted). Mutates `$canonical` content tree in place with
      * `matrixAnchorUid` and stripped Matrix blobs.
      */
-    public function syncCanonicalTree(VizyDocument $document, array &$canonical): void
+    public function syncCanonicalTree(VizyDocument $document, array &$canonical, ?bool $fromRequest = null): void
     {
         if (!isset($canonical['content']) || !is_array($canonical['content'])) {
             return;
         }
 
-        $canonical['content'] = $this->_syncNodes($document, $canonical['content'], 'content');
+        // A hosted document inherits its parent's origin. A Vizy field saved on its own, such as one on a
+        // Matrix row, carries its own.
+        $previous = $this->_fromRequest;
+        $this->_fromRequest = $fromRequest ?? (bool)($document->toArray()['attrs']['_fromRequest'] ?? false);
+
+        try {
+            $canonical['content'] = $this->_syncNodes($document, $canonical['content'], 'content');
+        } finally {
+            $this->_fromRequest = $previous;
+        }
     }
 
     /**
@@ -116,7 +132,7 @@ final class MatrixPersistence extends Component
                             $field,
                         );
                         $nestedCanonical = $nested->toArray();
-                        $this->syncCanonicalTree($nested, $nestedCanonical);
+                        $this->syncCanonicalTree($nested, $nestedCanonical, $this->_fromRequest);
                         $node['attrs']['fieldSlots'][$placement->uid] = $nestedCanonical;
                     }
                 }
@@ -206,9 +222,10 @@ final class MatrixPersistence extends Component
         }
 
         $content = $block->rawFieldValue($placementUid);
-        // Rows Vizy copied keep every field. Posted rows only set the fields the user can see and edit.
-        $isCopy = Vizy::$plugin->getAnchors()->isCopyPayload($content);
-        $fieldValue = MatrixHelper::normalizeContent($field, $content, $anchor, !$isCopy);
+        // Submitted rows only set the fields the user can see and edit. Rows Vizy copied, and rows set in
+        // code, keep every field.
+        $fromRequest = $this->_fromRequest && !Vizy::$plugin->getAnchors()->isCopyPayload($content);
+        $fieldValue = MatrixHelper::normalizeContent($field, $content, $anchor, $fromRequest);
 
         Vizy::$plugin->getAnchors()->saveMatrixField($field, $anchor, $fieldValue, false);
 

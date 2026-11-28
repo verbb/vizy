@@ -457,7 +457,14 @@ class VizyField extends Field implements PreviewableFieldInterface
         }
 
         // Craft ignores submitted values for fields the user can't see or edit, so do the same for Block fields.
-        return BlockFieldEditability::filterRequestValue($document, $element->getFieldValue($this->handle), $element, $this);
+        $document = BlockFieldEditability::filterRequestValue($document, $element->getFieldValue($this->handle), $element, $this);
+
+        // Matrix rows in Blocks get the same per-user filtering when they're saved, but only for submitted
+        // content. Content set in code keeps every field, as Craft's own Matrix fields do.
+        $envelope = $document->toArray();
+        $envelope['attrs']['_fromRequest'] = true;
+
+        return $this->normalizeValue($envelope, $element);
     }
 
     public function serializeValue(mixed $value, ElementInterface $element = null): mixed
