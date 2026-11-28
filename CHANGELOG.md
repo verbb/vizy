@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.1.0 - 2026-11-29
 
 ### Fixed
 - Fixed new entries not copying the content of translatable Vizy fields to their other sites like Vizy 3 did, which also stopped entries from being created when the field was required.
