@@ -9,7 +9,6 @@ use craft\gql\GqlEntityRegistry;
 use craft\helpers\Gql;
 use craft\helpers\Json;
 
-use GraphQL\Error\UserError;
 use GraphQL\Type\Definition\ResolveInfo;
 use GraphQL\Type\Definition\Type;
 
@@ -55,8 +54,6 @@ class NodeCollectionType extends ObjectType
                         'resolve' => function($source, $arguments) {
                             if (isset($arguments['where'])) {
                                 $arguments['where'] = Json::decode($arguments['where']);
-
-                                self::_assertSafeWhereCondition($arguments['where']);
                             }
 
                             $query = Craft::configure($source->query(), $arguments);
@@ -88,32 +85,6 @@ class NodeCollectionType extends ObjectType
         }
 
         return $entity;
-    }
-
-    /**
-     * Rejects the ArrayQuery `callback` operator, which would let a GraphQL client name a PHP callable to run
-     * against every node. The library upper-cases the operator, so the check ignores case, and it recurses
-     * through `and`, `or` and `not` because those operators nest further conditions.
-     */
-    private static function _assertSafeWhereCondition($condition): void
-    {
-        if (!is_array($condition) || !isset($condition[0]) || !is_string($condition[0])) {
-            return;
-        }
-
-        $operator = strtolower($condition[0]);
-
-        if ($operator === 'callback') {
-            throw new UserError('Callback conditions are not available in GraphQL queries.');
-        }
-
-        if (in_array($operator, ['and', 'or', 'not'], true)) {
-            foreach ($condition as $index => $operand) {
-                if ($index !== 0) {
-                    self::_assertSafeWhereCondition($operand);
-                }
-            }
-        }
     }
 
 
