@@ -14,6 +14,7 @@ use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\elements\Entry;
 use craft\fields\Matrix;
+use craft\helpers\Component as ComponentHelper;
 use craft\helpers\ElementHelper;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
@@ -31,6 +32,13 @@ class FieldController extends Controller
 
     public function actionLayoutDesigner(): Response
     {
+        // The layout designer is part of the field settings, which Craft lets admins view read-only when
+        // admin changes are disallowed, so this doesn't also require `allowAdminChanges`.
+        $this->requireCpRequest();
+        $this->requirePostRequest();
+        $this->requireAcceptsJson();
+        $this->requireAdmin(false);
+
         $view = Craft::$app->getView();
 
         $fieldLayoutUid = $this->request->getParam('layoutUid');
@@ -48,7 +56,8 @@ class FieldController extends Controller
 
         // Prep the field layout from post - we could be editing an unsaved field layout
         if ($layoutConfig) {
-            $fieldLayout = FieldLayout::createFromConfig(Json::decode($layoutConfig));
+            // Remove `on X` and `as X` keys so the posted config can't attach event handlers or behaviors
+            $fieldLayout = FieldLayout::createFromConfig(ComponentHelper::cleanseConfig(Json::decode($layoutConfig)));
         }
 
         if (!$fieldLayout) {
