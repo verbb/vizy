@@ -41,7 +41,7 @@ class NodeCollection extends Markup
     private mixed $field = null;
     private array $nodes = [];
     private array $rawNodes = [];
-    
+
     private mixed $_content = null;
     private array $_registeredNodesByType = [];
     private array $_registeredMarksByType = [];
@@ -198,7 +198,7 @@ class NodeCollection extends Markup
         // Are _all_ the results the same?
         return (bool)array_product($results);
     }
-    
+
 
     // Private Methods
     // =========================================================================
@@ -266,6 +266,8 @@ class NodeCollection extends Markup
         $result = [];
 
         foreach ($nodes as $nodeKey => $node) {
+            // Node and mark arrays come from submitted or stored field content, and are used as object config
+            $node = $this->_cleanseConfig($node);
             $rawNode = $node;
 
             // Drill into any nested nodes first
@@ -276,6 +278,8 @@ class NodeCollection extends Markup
             // Handle initializing nested marks
             if (isset($node['marks'])) {
                 foreach ($node['marks'] as $markKey => $mark) {
+                    $mark = $this->_cleanseConfig($mark);
+
                     if ($class = ($this->_registeredMarksByType[$mark['type']] ?? null)) {
                         unset($mark['type']);
 
@@ -316,6 +320,27 @@ class NodeCollection extends Markup
         }
 
         return $result;
+    }
+
+    /**
+     * Removes `on X` and `as X` keys, which Yii would otherwise treat as event handlers and behaviors to attach
+     * when the node or mark is created. This matches Craft's `Component::cleanseConfig()`, which only exists
+     * from Craft 4.4.15. Only top-level keys need removing, because nested arrays such as `attrs` are assigned
+     * whole to a property, and nested nodes pass through here on their own.
+     */
+    private function _cleanseConfig(mixed $config): mixed
+    {
+        if (!is_array($config)) {
+            return $config;
+        }
+
+        foreach ($config as $key => $value) {
+            if (is_string($key) && (str_starts_with($key, 'on ') || str_starts_with($key, 'as '))) {
+                unset($config[$key]);
+            }
+        }
+
+        return $config;
     }
 
     private function _prepNodesForHtml(array $config = [], array $nodes = []): void
