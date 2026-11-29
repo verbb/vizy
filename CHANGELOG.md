@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed a medium-severity remote code execution vulnerability.
+
 ## 1.0.23 - 2023-05-27
 
 ### Fixed
