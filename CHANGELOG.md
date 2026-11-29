@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed a medium-severity remote code execution vulnerability.
+
 ## 3.2.17 - 2026-11-21
 
 ### Fixed
