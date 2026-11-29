@@ -18,6 +18,13 @@ class FieldController extends Controller
 
     public function actionLayoutDesigner(): Response
     {
+        // Only the admin field settings screen calls this, as a POST from the CP. The layout config comes
+        // from the request and is turned into objects, so it must not be reachable by other users.
+        $this->requirePostRequest();
+        $this->requireCpRequest();
+        $this->requireAcceptsJson();
+        $this->requireAdmin(false);
+
         $view = Craft::$app->getView();
         $request = Craft::$app->getRequest();
 
