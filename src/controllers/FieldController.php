@@ -14,7 +14,6 @@ use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\elements\Entry;
 use craft\fields\Matrix;
-use craft\helpers\Component as ComponentHelper;
 use craft\helpers\ElementHelper;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
@@ -56,8 +55,7 @@ class FieldController extends Controller
 
         // Prep the field layout from post - we could be editing an unsaved field layout
         if ($layoutConfig) {
-            // Remove `on X` and `as X` keys so the posted config can't attach event handlers or behaviors
-            $fieldLayout = FieldLayout::createFromConfig(ComponentHelper::cleanseConfig(Json::decode($layoutConfig)));
+            $fieldLayout = FieldLayout::createFromConfig(Json::decode($layoutConfig));
         }
 
         if (!$fieldLayout) {
