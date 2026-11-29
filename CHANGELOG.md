@@ -4,7 +4,6 @@
 
 ### Fixed
 - Fixed a high-severity object injection vulnerability.
-- Fixed a medium-severity remote code execution vulnerability.
 
 ## 2.1.34 - 2026-10-09
 
