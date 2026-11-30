@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.1.1 - 2026-11-30
 
 ### Fixed
 - Fixed a medium-severity cross-site request forgery vulnerability.
