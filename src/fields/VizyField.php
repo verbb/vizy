@@ -15,6 +15,10 @@ use verbb\vizy\helpers\FieldImagePreviews;
 use verbb\vizy\helpers\FieldLinkOptions;
 use verbb\vizy\helpers\FieldPlacements;
 use verbb\vizy\helpers\Matrix as MatrixHelper;
+use verbb\vizy\integrations\mcp\DocumentInputSchema;
+use verbb\vizy\integrations\mcp\DocumentOutput;
+use verbb\vizy\integrations\mcp\InputSchemaField;
+use verbb\vizy\integrations\mcp\McpOutputField;
 use verbb\vizy\models\BlockType;
 use verbb\vizy\services\BlockTypes;
 use verbb\vizy\services\HostedVizy;
@@ -28,6 +32,8 @@ use craft\base\ElementInterface;
 use craft\base\Field;
 use craft\base\NestedElementInterface;
 use craft\base\PreviewableFieldInterface;
+use craft\console\controllers\McpController as ConsoleMcpController;
+use craft\controllers\McpController;
 use craft\elements\Asset;
 use craft\elements\ElementCollection;
 use craft\elements\Entry;
@@ -41,6 +47,7 @@ use craft\helpers\ElementHelper;
 use craft\helpers\Html;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
+use craft\mcp\McpOutputContext;
 use craft\models\FieldLayout;
 use craft\validators\ArrayValidator;
 
@@ -49,7 +56,7 @@ use yii\base\InvalidConfigException;
 use GraphQL\Type\Definition\Type;
 use Throwable;
 
-class VizyField extends Field implements PreviewableFieldInterface
+class VizyField extends Field implements PreviewableFieldInterface, McpOutputField, InputSchemaField
 {
     // Static Methods
     // =========================================================================
@@ -540,6 +547,30 @@ class VizyField extends Field implements PreviewableFieldInterface
         }
     }
 
+    /**
+     * Craft 5.12.1+ returns this to MCP clients in place of the stored JSON. See DocumentOutput.
+     */
+    public function getMcpValue(mixed $value, ElementInterface $element, McpOutputContext $context): mixed
+    {
+        if (!$value instanceof CanonicalVizyDocument) {
+            $value = $this->normalizeValue($value, $element);
+        }
+
+        if ($value->isEmpty()) {
+            return null;
+        }
+
+        return (new DocumentOutput($context))->document($value);
+    }
+
+    /**
+     * Craft 5.12+ validates MCP writes against this. See DocumentInputSchema.
+     */
+    public function getInputSchema(): array
+    {
+        return DocumentInputSchema::forField($this);
+    }
+
     public function getElementConditionRuleType(): array|string|null
     {
         return EmptyFieldConditionRule::class;
@@ -644,6 +675,17 @@ class VizyField extends Field implements PreviewableFieldInterface
     {
         if (!$this->_validatePromotedSiteCopy($element)) {
             return false;
+        }
+
+        // Craft's MCP tools set field values directly rather than from a request, so Block
+        // fields the user can't see or edit would otherwise be saved as sent.
+        if ($this->_isMcpRequest() && !$element->propagating && $element->isFieldDirty($this->handle)) {
+            $document = $element->getFieldValue($this->handle);
+
+            if ($document instanceof CanonicalVizyDocument) {
+                $stored = Vizy::$plugin->getContentBaselines()->document($element, $this) ?? CanonicalVizyDocument::empty($element, $this);
+                $element->setFieldValue($this->handle, BlockFieldEditability::filterRequestValue($document, $stored, $element, $this));
+            }
         }
 
         Vizy::$plugin->getContentRecovery()->capture($element, $this);
@@ -1361,6 +1403,14 @@ class VizyField extends Field implements PreviewableFieldInterface
 
     // Private Methods
     // =========================================================================
+
+    private function _isMcpRequest(): bool
+    {
+        // Neither controller exists before Craft 5.12, where `instanceof` is false.
+        $controller = Craft::$app->controller;
+
+        return $controller instanceof McpController || $controller instanceof ConsoleMcpController;
+    }
 
     /**
      * Whether an essentials-scenario save turns draft content into canonical

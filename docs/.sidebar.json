@@ -35,6 +35,13 @@
         ]
     },
     {
+        "title": "Integrations",
+        "collapsable": false,
+        "children": [
+            "integrations/mcp"
+        ]
+    },
+    {
         "title": "Developers",
         "collapsable": false,
         "children": [
