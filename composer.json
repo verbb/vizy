@@ -54,7 +54,7 @@
     "extra": {
         "name": "Vizy",
         "handle": "vizy",
-        "changelogUrl": "https://raw.githubusercontent.com/verbb/vizy/craft-5/CHANGELOG.md",
+        "changelogUrl": "https://raw.githubusercontent.com/verbb/vizy/3.x/CHANGELOG.md",
         "class": "verbb\\vizy\\Vizy"
     }
 }
