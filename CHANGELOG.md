@@ -3,7 +3,7 @@
 ## 2.1.35 - 2026-11-30
 
 ### Fixed
-- Fixed a high-severity object injection vulnerability.
+- Fixed a high-severity object injection vulnerability. ([GHSA-5w27-8m25-c326](https://github.com/verbb/vizy/security/advisories/GHSA-5w27-8m25-c326))
 
 ## 2.1.34 - 2026-10-09
 
