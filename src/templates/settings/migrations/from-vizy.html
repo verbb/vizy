@@ -251,6 +251,9 @@
                                     {% if analysis.content.diagnosticCounts['unsupported-mark-discarded'] ?? 0 %}
                                         <li>{{ 'Some inline formatting cannot be represented in portable HTML.' | t('vizy') }}</li>
                                     {% endif %}
+                                    {% if analysis.content.diagnosticCounts['destination-changed'] ?? 0 %}
+                                        <li>{{ 'The destination field’s HTML settings will remove some content, such as embeds, elements or attributes they don’t allow.' | t('vizy') }}</li>
+                                    {% endif %}
                                     {% if analysis.content.diagnosticCounts['vizy-blocks-discarded'] ?? 0 %}
                                         <li>{{ 'Vizy Blocks remain in the source and are not copied to the destination.' | t('vizy') }}</li>
                                     {% endif %}

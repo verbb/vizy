@@ -22,6 +22,10 @@ use craft\helpers\ProjectConfig as ProjectConfigHelper;
 use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 
+use DOMDocument;
+use DOMElement;
+use DOMNode;
+use DOMText;
 use InvalidArgumentException;
 use RuntimeException;
 use Throwable;
@@ -307,8 +311,9 @@ final class RichTextConversions extends Component
 
             try {
                 [$document, $owner] = $this->_outboundDocument($value, $context, $field);
-                $assessment = $this->_outboundAssessment($document->toArray(), $target['id']);
-                $destinationValue = $this->_outboundValue($document, $owner, $targetField, $target['id']);
+                $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+                $destinationValue = $this->_outboundValue($document, $owner, $targetField, $target['id'], $portableHtml);
+                $assessment = $this->_outboundAssessment($document->toArray(), $target['id'], $portableHtml, $destinationValue);
                 $site = Craft::$app->getSites()->getSiteById((int)$context['siteId']);
                 $sample['lossless'] = $assessment['diagnostics'] === [];
                 $sample['diagnostics'] = $assessment['diagnostics'];
@@ -316,7 +321,7 @@ final class RichTextConversions extends Component
                 $sample['elementUrl'] = method_exists($owner, 'getCpEditUrl') ? $owner->getCpEditUrl() : null;
                 $sample['siteName'] = $site?->name;
                 $sample['variantLabel'] = $this->_occurrenceVariantLabel($context, $owner);
-                $sample['sourcePreview'] = Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+                $sample['sourcePreview'] = $portableHtml;
                 $sample['destinationPreview'] = $destinationValue;
                 $occurrenceKey = $this->_outboundOccurrenceKey($context);
                 $convertedValues[$occurrenceKey] = $destinationValue;
@@ -954,13 +959,16 @@ final class RichTextConversions extends Component
             }
 
             [$document, $owner] = $this->_outboundDocument($value, $context, $sourceField);
-            $assessment = $this->_outboundAssessment($document->toArray(), $plan['targetId']);
+            $portableHtml = $plan['targetId'] === self::TARGET_PLAIN_TEXT
+                ? null
+                : Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+            $replacement = $this->_outboundValue($document, $owner, $targetField, $plan['targetId'], $portableHtml);
+            $assessment = $this->_outboundAssessment($document->toArray(), $plan['targetId'], $portableHtml, $replacement);
 
             if ($plan['strict'] && $assessment['diagnostics'] !== []) {
                 throw new RuntimeException('The Vizy value now contains content that was not accepted by the reviewed lossless plan.');
             }
 
-            $replacement = $this->_outboundValue($document, $owner, $targetField, $plan['targetId']);
             $feedbackSamples[$this->_outboundOccurrenceKey($context)] = $this->_outboundFeedbackSample($context, $value, $owner);
 
             if ($assessment['diagnostics'] !== []) {
@@ -1463,8 +1471,17 @@ final class RichTextConversions extends Component
         return null;
     }
 
-    private function _outboundAssessment(array $document, string $targetId): array
-    {
+    /**
+     * Lists what the destination can't keep. For CKEditor and Redactor, pass the portable HTML
+     * and the value the destination will store, so content its HTML Purifier or cleanup
+     * settings remove is reported too.
+     */
+    private function _outboundAssessment(
+        array $document,
+        string $targetId,
+        ?string $portableHtml = null,
+        ?string $destinationValue = null,
+    ): array {
         $diagnostics = [];
         $blockTypes = [];
         $extensions = Vizy::$plugin->getExtensions();
@@ -1575,6 +1592,18 @@ final class RichTextConversions extends Component
         };
         $walk($document['content'] ?? []);
 
+        if (
+            $targetId !== self::TARGET_PLAIN_TEXT
+            && $portableHtml !== null
+            && $destinationValue !== null
+            && $this->_destinationChangesHtml($portableHtml, $destinationValue)
+        ) {
+            $diagnostics['destination-changed'] = [
+                'code' => 'destination-changed',
+                'message' => 'The destination field will remove some content, such as embeds, elements or attributes its HTML Purifier config does not allow.',
+            ];
+        }
+
         ksort($diagnostics);
         ksort($blockTypes);
 
@@ -1589,10 +1618,11 @@ final class RichTextConversions extends Component
         ElementInterface $owner,
         FieldInterface $targetField,
         string $targetId,
+        ?string $portableHtml = null,
     ): string {
         $value = $targetId === self::TARGET_PLAIN_TEXT
             ? $this->_plainText($document->toArray()['content'] ?? [], RenderContext::fromDocument($document))
-            : Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+            : ($portableHtml ?? Vizy::$plugin->getRenderer()->renderPortableDocument($document));
         $normalized = $targetField->normalizeValue($value, $owner);
         $serialized = $targetField->serializeValue($normalized, $owner);
 
@@ -1609,6 +1639,179 @@ final class RichTextConversions extends Component
         }
 
         return $serialized;
+    }
+
+    /**
+     * Whether the stored destination value lost any element, attribute or text of the portable
+     * HTML. Both are parsed, so attribute order, quoting and entity encoding don't count.
+     * Attributes the destination adds, such as `rel` on new-window links, are allowed.
+     */
+    private function _destinationChangesHtml(string $portableHtml, string $destinationValue): bool
+    {
+        $source = $this->_htmlOutline($portableHtml);
+        $destination = $this->_htmlOutline($destinationValue);
+
+        if (count($source) !== count($destination)) {
+            return true;
+        }
+
+        foreach ($source as $index => [$name, $value]) {
+            [$keptName, $keptValue] = $destination[$index];
+
+            if ($name !== $keptName) {
+                return true;
+            }
+
+            if ($name === '#text') {
+                if ($value !== $keptValue) {
+                    return true;
+                }
+
+                continue;
+            }
+
+            foreach ($value as $attribute => $attributeValue) {
+                if (
+                    !array_key_exists($attribute, $keptValue)
+                    || !$this->_destinationKeepsAttribute($attribute, $attributeValue, $keptValue[$attribute])
+                ) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Flattens HTML into elements and text in document order, for comparing two renders.
+     */
+    private function _htmlOutline(string $html): array
+    {
+        $dom = new DOMDocument('1.0', 'UTF-8');
+        $previous = libxml_use_internal_errors(true);
+        libxml_clear_errors();
+        $dom->loadHTML(
+            '<?xml encoding="UTF-8"><!doctype html><html><body><div>' . $html . '</div></body></html>',
+            LIBXML_NONET | LIBXML_NOERROR | LIBXML_NOWARNING,
+        );
+        libxml_clear_errors();
+        libxml_use_internal_errors($previous);
+        $root = $dom->getElementsByTagName('body')->item(0)?->firstChild;
+        $outline = [];
+
+        if ($root instanceof DOMElement) {
+            $this->_htmlOutlineNodes($root, $outline);
+        }
+
+        return $outline;
+    }
+
+    private function _htmlOutlineNodes(DOMNode $parent, array &$outline): void
+    {
+        $text = '';
+
+        foreach ($parent->childNodes as $child) {
+            if ($child instanceof DOMText) {
+                $text .= $child->data;
+
+                continue;
+            }
+
+            if (!$child instanceof DOMElement) {
+                continue;
+            }
+
+            $this->_htmlOutlineText($text, $outline);
+            $text = '';
+            $attributes = [];
+
+            foreach ($child->attributes as $attribute) {
+                $name = strtolower($attribute->name);
+
+                // Browsers treat these iframe hints as optional, and `data-*` attributes are
+                // Vizy's own markers. HTML fields don't keep them, and they don't change what
+                // readers see, so dropping them isn't a loss.
+                if (in_array($name, ['loading', 'referrerpolicy'], true) || str_starts_with($name, 'data-')) {
+                    continue;
+                }
+
+                $attributes[$name] = trim($attribute->value);
+            }
+
+            $tag = strtolower($child->tagName);
+            $position = count($outline);
+            $outline[] = [$tag, $attributes];
+            $this->_htmlOutlineNodes($child, $outline);
+
+            // An empty wrapper such as `<p></p>` holds no content, and HTML fields set to
+            // remove empty tags drop it.
+            if (
+                $attributes === []
+                && count($outline) === $position + 1
+                && in_array($tag, ['a', 'b', 'blockquote', 'div', 'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'i', 'p', 'pre', 'span', 'strong', 'u'], true)
+            ) {
+                array_pop($outline);
+            }
+        }
+
+        $this->_htmlOutlineText($text, $outline);
+    }
+
+    private function _htmlOutlineText(string $text, array &$outline): void
+    {
+        $text = trim(preg_replace('/[\s\x{00A0}]+/u', ' ', $text) ?? $text);
+
+        if ($text !== '') {
+            $outline[] = ['#text', $text];
+        }
+    }
+
+    private function _destinationKeepsAttribute(string $name, string $source, string $destination): bool
+    {
+        if (in_array($name, ['class', 'rel'], true)) {
+            return array_diff(preg_split('/\s+/', $source) ?: [], preg_split('/\s+/', $destination) ?: []) === [];
+        }
+
+        if ($name === 'style') {
+            $declarations = $this->_styleDeclarations($destination);
+
+            foreach ($this->_styleDeclarations($source) as $property => $value) {
+                if (($declarations[$property] ?? null) !== $value) {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        // HTML Purifier percent-encodes some URL characters, such as non-ASCII text.
+        if (in_array($name, ['href', 'src'], true)) {
+            return rawurldecode($source) === rawurldecode($destination);
+        }
+
+        // Boolean attributes may be written as `checked` or `checked="checked"`.
+        if ($source === '' || strtolower($source) === $name) {
+            return $destination === '' || strtolower($destination) === $name;
+        }
+
+        return $source === $destination;
+    }
+
+    private function _styleDeclarations(string $style): array
+    {
+        $declarations = [];
+
+        foreach (explode(';', $style) as $declaration) {
+            [$property, $value] = array_pad(explode(':', $declaration, 2), 2, '');
+            $property = strtolower(trim($property));
+
+            if ($property !== '') {
+                $declarations[$property] = strtolower(str_replace(['"', ' '], ["'", ''], trim($value)));
+            }
+        }
+
+        return $declarations;
     }
 
     /**

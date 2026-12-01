@@ -1,11 +1,47 @@
 <?php
 
 namespace craft\ckeditor {
+    use craft\base\ElementInterface;
     use craft\fields\PlainText;
+    use craft\helpers\HtmlPurifier;
+    use HTMLPurifier_Config;
 
     if (!class_exists(Field::class)) {
+        // CKEditor isn't installed in the test app. Like craftcms/html-field 3.6, this stand-in
+        // stores HTML through HTML Purifier with html-field's default config.
         class Field extends PlainText
         {
+            public bool $purifyHtml = true;
+
+            public function normalizeValue(mixed $value, ?ElementInterface $element = null): mixed
+            {
+                return is_string($value) && $value !== '' ? $value : null;
+            }
+
+            public function serializeValue(mixed $value, ?ElementInterface $element): mixed
+            {
+                if (!is_string($value) || $value === '') {
+                    return null;
+                }
+
+                if (!$this->purifyHtml) {
+                    return $value;
+                }
+
+                $config = HTMLPurifier_Config::createDefault();
+                $config->autoFinalize = false;
+
+                foreach ([
+                    'Attr.AllowedFrameTargets' => ['_blank'],
+                    'Attr.EnableID' => true,
+                    'HTML.SafeIframe' => true,
+                    'URI.SafeIframeRegexp' => '%^(https?:)?//(www\.youtube(-nocookie)?\.com/embed/|player\.vimeo\.com/video/)%',
+                ] as $option => $setting) {
+                    $config->set($option, $setting);
+                }
+
+                return HtmlPurifier::process($value, $config);
+            }
         }
     }
 }
@@ -57,8 +93,12 @@ namespace {
         return compact('field', 'owner', 'layout', 'placement');
     }
 
-    function outboundVizyConversionFixture(string|array $html, bool $withBlock = false, bool $withDestination = true): array
-    {
+    function outboundVizyConversionFixture(
+        string|array $html,
+        bool $withBlock = false,
+        bool $withDestination = true,
+        string $destinationClass = PlainText::class,
+    ): array {
         $suffix = StringHelper::randomString(8);
         $field = new VizyField([
             'name' => 'Vizy body',
@@ -75,7 +115,7 @@ namespace {
         $elements = [...$tab->getElements(), $placement];
 
         if ($withDestination) {
-            $destinationField = new PlainText([
+            $destinationField = new $destinationClass([
                 'name' => 'Converted body',
                 'handle' => 'convertedBody' . $suffix,
                 'multiline' => true,
@@ -115,6 +155,33 @@ namespace {
         ], $where)->execute();
 
         return compact('field', 'owner', 'layout', 'placement', 'document', 'destinationField', 'destinationPlacement');
+    }
+
+    function outboundHtmlDocument(array $content): array
+    {
+        return [
+            'type' => 'doc',
+            'attrs' => ['schemaVersion' => verbb\vizy\document\VizyDocument::CURRENT_SCHEMA_VERSION],
+            'content' => $content,
+        ];
+    }
+
+    /**
+     * Runs the per-value review an analysis does for an HTML destination, and returns the
+     * diagnostic codes. CKEditor isn't installed here, so the analysis can't pick it itself.
+     */
+    function outboundHtmlDiagnostics(array $document, bool $purifyHtml = true): array
+    {
+        $fixture = outboundVizyConversionFixture($document, false, false);
+        $service = Vizy::$plugin->getRichTextConversions();
+        $call = static fn(string $method, mixed ...$args): mixed => (new ReflectionMethod($service, $method))->invoke($service, ...$args);
+        $vizyDocument = Vizy::$plugin->getDocuments()->normalizeValue(Json::encode($document), $fixture['owner'], $fixture['field']);
+        $destination = new craft\ckeditor\Field(['purifyHtml' => $purifyHtml]);
+        $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($vizyDocument);
+        $destinationValue = $call('_outboundValue', $vizyDocument, $fixture['owner'], $destination, 'ckeditor');
+        $assessment = $call('_outboundAssessment', $vizyDocument->toArray(), 'ckeditor', $portableHtml, $destinationValue);
+
+        return array_column($assessment['diagnostics'], 'code');
     }
 
     it('builds a read-only CKEditor conversion plan from persisted field placements', function() {
@@ -410,6 +477,112 @@ namespace {
         expect($portable)->not->toContain('generate-transform')
             ->and($finalUrl)->toStartWith('https://example.test/portable/')
             ->and($portable)->toContain('src="' . $finalUrl . '"');
+    });
+
+    it('keeps common Vizy content lossless when the destination purifies HTML', function() {
+        $text = static fn(string $text, array $marks = []): array => ['type' => 'text', 'text' => $text] + ($marks ? ['marks' => $marks] : []);
+        $paragraph = static fn(array ...$inline): array => ['type' => 'paragraph', 'content' => $inline];
+        $cell = static fn(string $type, string $value, array $attrs = []): array => [
+            'type' => $type,
+            'attrs' => $attrs + ['colspan' => 1, 'rowspan' => 1, 'colwidth' => null],
+            'content' => [$paragraph($text($value))],
+        ];
+
+        expect(outboundHtmlDiagnostics(outboundHtmlDocument([
+            ['type' => 'heading', 'attrs' => ['level' => 2], 'content' => [$text('Heading')]],
+            $paragraph(
+                $text('Bold', [['type' => 'bold']]),
+                $text(' and '),
+                $text('italic', [['type' => 'italic']]),
+                ['type' => 'hardBreak'],
+                $text('A new-window link', [['type' => 'link', 'attrs' => ['type' => 'url', 'value' => 'https://example.com/page', 'newWindow' => true]]]),
+                $text(' '),
+                ['type' => 'emoji', 'attrs' => ['name' => 'smile', 'emoji' => '😄']],
+            ),
+            ['type' => 'paragraph', 'attrs' => ['textAlign' => 'center'], 'content' => [$text('Centred & “quoted”')]],
+            ['type' => 'paragraph'],
+            ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [$paragraph($text('Item'))]]]],
+            ['type' => 'blockquote', 'content' => [$paragraph($text('Quote'))]],
+            ['type' => 'codeBlock', 'attrs' => ['language' => 'php'], 'content' => [$text('echo 1;')]],
+            ['type' => 'horizontalRule'],
+            ['type' => 'iframe', 'attrs' => ['url' => 'https://www.youtube.com/embed/dQw4w9WgXcQ', 'width' => '560', 'height' => '315']],
+            ['type' => 'table', 'content' => [
+                ['type' => 'tableRow', 'content' => [$cell('tableHeader', 'Spanning header', ['colspan' => 2])]],
+                ['type' => 'tableRow', 'content' => [$cell('tableCell', 'A'), $cell('tableCell', 'B')]],
+            ]],
+        ])))->toBe([]);
+    });
+
+    it('reports Vizy content that the destination purifies away', function(array $content) {
+        $document = outboundHtmlDocument([['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Intro']]], ...$content]);
+
+        expect(outboundHtmlDiagnostics($document))->toBe(['destination-changed'])
+            ->and(outboundHtmlDiagnostics($document, false))->toBe([]);
+    })->with([
+        'an embed the destination does not allow' => [[
+            ['type' => 'iframe', 'attrs' => ['url' => 'https://www.google.com/maps/embed?pb=!1m18', 'width' => '600', 'height' => '450']],
+        ]],
+        'details' => [[
+            ['type' => 'details', 'content' => [
+                ['type' => 'detailsSummary', 'content' => [['type' => 'text', 'text' => 'Question']]],
+                ['type' => 'detailsContent', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Answer']]]]],
+            ]],
+        ]],
+        'a task list' => [[
+            ['type' => 'taskList', 'content' => [
+                ['type' => 'taskItem', 'attrs' => ['checked' => true], 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Done']]]]],
+            ]],
+        ]],
+        'layout columns' => [[
+            ['type' => 'layout', 'attrs' => ['layoutUid' => 'f074-layout', 'stack' => 'small'], 'content' => [
+                ['type' => 'column', 'attrs' => ['columnUid' => 'f074-column-a', 'span' => 4], 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Narrow']]]]],
+                ['type' => 'column', 'attrs' => ['columnUid' => 'f074-column-b', 'span' => 8], 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Wide']]]]],
+            ]],
+        ]],
+        'ruby text' => [[
+            ['type' => 'paragraph', 'content' => [
+                ['type' => 'text', 'text' => '漢字', 'marks' => [['type' => 'rubyText', 'attrs' => ['rt' => 'かんじ']]]],
+                ['type' => 'text', 'text' => 'です'],
+            ]],
+        ]],
+    ]);
+
+    it('refuses a strict copy when the destination would purify content away', function() {
+        $fixture = outboundVizyConversionFixture(outboundHtmlDocument([
+            ['type' => 'iframe', 'attrs' => ['url' => 'https://www.google.com/maps/embed?pb=!1m18', 'width' => '600', 'height' => '450']],
+        ]), false, true, craft\ckeditor\Field::class);
+        $service = Vizy::$plugin->getRichTextConversions();
+        $call = static fn(string $method, mixed ...$args): mixed => (new ReflectionMethod($service, $method))->invoke($service, ...$args);
+        $placementMap = [$fixture['placement']->uid => $fixture['destinationPlacement']->uid];
+        $sourceLocationMap = $call('_filterLocationMap', Vizy::$plugin->getContent()->captureFieldLocations($fixture['field']->uid), $placementMap);
+        $destinationLocationMap = $call('_filterLocationMap', Vizy::$plugin->getContent()->captureFieldLocations($fixture['destinationField']->uid), array_flip($placementMap));
+        $plan = [
+            'version' => 3,
+            'sourceFieldUid' => $fixture['field']->uid,
+            'destinationFieldUid' => $fixture['destinationField']->uid,
+            'sourceSettings' => $fixture['field']->getSettings(),
+            'sourceSettingsHash' => hash('sha256', Json::encode($fixture['field']->getSettings())),
+            'targetId' => 'ckeditor',
+            'targetType' => craft\ckeditor\Field::class,
+            'targetSettings' => $fixture['destinationField']->getSettings(),
+            'targetSettingsHash' => hash('sha256', Json::encode($fixture['destinationField']->getSettings())),
+            'sourceLocationMapHash' => hash('sha256', Json::encode($sourceLocationMap)),
+            'destinationLocationMapHash' => hash('sha256', Json::encode($destinationLocationMap)),
+            'sourceLocationMap' => $sourceLocationMap,
+            'placementMap' => $placementMap,
+            'planHash' => 'f074',
+            'strict' => true,
+        ];
+
+        expect(fn() => Craft::$app->db->transaction(fn(): array => $service->applyFromVizy($plan)))
+            ->toThrow(RuntimeException::class, 'not accepted by the reviewed lossless plan');
+
+        $plan['strict'] = false;
+        $result = Craft::$app->db->transaction(fn(): array => $service->applyFromVizy($plan));
+
+        expect($result['lossy'])->toBe(1)
+            ->and($result['diagnosticCounts'])->toBe(['destination-changed' => 1])
+            ->and($result['summary']['copied'])->toBe(1);
     });
 
     it('includes soft-deleted owners in outbound analysis', function() {
