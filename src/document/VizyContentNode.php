@@ -1,6 +1,8 @@
 <?php
 namespace verbb\vizy\document;
 
+use verbb\vizy\deprecations\VizyNodeRowHtmlDeprecations;
+
 /**
  * Thin query/Twig view of a root TipTap node that is not a Vizy Block.
  *
@@ -11,6 +13,12 @@ namespace verbb\vizy\document;
  */
 final class VizyContentNode implements \ArrayAccess
 {
+    // Traits
+    // =========================================================================
+
+    use VizyNodeRowHtmlDeprecations;
+
+
     // Public Methods
     // =========================================================================
 

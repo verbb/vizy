@@ -12,6 +12,9 @@
 - The From Vizy review now compares the copy with what a CKEditor or Redactor field keeps after its HTML Purifier config, and lists content the field removes, such as unsupported embeds, details, task lists, layout columns, ruby text and footnote markup. Strict copies of that content now need `--allowLossy`, including content migrations generated before this release, which need regenerating with `--allowLossy` or `$strict = false`.
 - The From Vizy review now notes when a copy to CKEditor or Redactor keeps links to entries, assets or categories as their current URLs, because the destination field doesn’t store them as references, so they won’t update if those URLs change.
 
+### Deprecated
+- Deprecated `renderHtml()` and `renderNode()` on nodes from a Vizy field’s `all()` and `query()`. Use `render()` with node and mark templates instead.
+
 ### Fixed
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))
 - Fixed a low-severity content authorization vulnerability.
@@ -31,6 +34,7 @@
 - Fixed content upgraded from Vizy 3 failing to load when an iframe’s URL started with “//”, had spaces around it, had no “https://” or was missing. Iframes with a URL that isn’t http or https are kept as unsupported content and no longer render.
 - Fixed `vizy/content/fix-vizy-block-field-uids` not finding Blocks in content upgraded from Vizy 3, so it couldn’t repair values keyed by an old field UID. The command now reports values it skips, and never overwrites a value the Block already has.
 - Fixed Vizy 3 editor configs with a “formatting” button but no “formatting” options losing the Formatting dropdown after the upgrade. The dropdown now shows Vizy 3’s default options, in the button’s position in the toolbar.
+- Fixed Vizy 3 templates that render each node with `node.renderHtml()` from `all()` or `query()` showing nothing for those nodes, or failing in devMode.
 
 ## 4.1.1 - 2026-11-30
 

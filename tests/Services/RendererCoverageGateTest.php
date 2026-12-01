@@ -779,3 +779,31 @@ it('unwraps Hosted Vizy Block projections to the durable template owner', functi
         ->and($userOwned->blocks()[0]->owner())->toBe($user)
         ->and($detached->blocks()[0]->owner())->toBeNull();
 });
+
+it('renders Vizy 3 per-node renderHtml() calls on all() and query() rows with a deprecation warning', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    vizyRendererWithTemplates(['_vizy/blocks/per-node.twig' => '<div class="per-node">{{ type.handle }}</div>'], function() {
+        $document = vizyRendererTemplateDocument('_vizy/blocks/per-node');
+        $view = Craft::$app->getView();
+        $deprecator = Craft::$app->getDeprecator();
+
+        // Vizy 3's documented Manual Render and Modular Templates patterns.
+        $all = $view->renderString('{% for node in doc.all() %}{{ node.renderHtml() }}{% endfor %}', ['doc' => $document]);
+        $query = $view->renderString(
+            "{% for node in doc.query().where({ type: 'paragraph' }).all() %}{{ node.renderHtml() }}{% endfor %}",
+            ['doc' => $document],
+        );
+        $keys = array_map(static fn($log) => $log->key, $deprecator->getRequestLogs());
+
+        expect($all)->toBe((string)$document->render())
+            ->and($all)->toContain('<p>Before</p><div class="per-node">templateBoundary')
+            ->and($query)->toBe('<p>Before</p><p>After</p>')
+            ->and($keys)->toContain('verbb\\vizy\\document\\VizyContentNode::renderHtml', 'verbb\\vizy\\document\\VizyBlock::renderHtml');
+
+        // renderNode() returned a plain string in Vizy 3, so Twig escapes it unless it's marked raw.
+        $rows = $document->all();
+        expect($rows[0]->renderNode())->toBe('<p>Before</p>')
+            ->and($rows[1]->renderNode())->toContain('<div class="per-node">templateBoundary');
+    });
+});

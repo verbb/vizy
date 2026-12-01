@@ -1,6 +1,7 @@
 <?php
 namespace verbb\vizy\document;
 
+use verbb\vizy\deprecations\VizyNodeRowHtmlDeprecations;
 use verbb\vizy\elements\Block as BlockElement;
 use verbb\vizy\models\BlockType;
 
@@ -23,6 +24,7 @@ final class VizyBlock implements \ArrayAccess
     public static function fromCanonicalNode(VizyDocument $document, array $node, string $path): self
     {
         $attrs = $node['attrs'];
+
         return new self(
             $document,
             $attrs['blockUid'],
@@ -33,6 +35,12 @@ final class VizyBlock implements \ArrayAccess
             $path,
         );
     }
+
+
+    // Traits
+    // =========================================================================
+
+    use VizyNodeRowHtmlDeprecations;
 
 
     // Public Methods
@@ -81,6 +89,7 @@ final class VizyBlock implements \ArrayAccess
     public function matrixAnchorUid(): ?string
     {
         $uid = $this->rawNode['attrs']['matrixAnchorUid'] ?? null;
+
         return is_string($uid) && $uid !== '' ? $uid : null;
     }
 
@@ -143,6 +152,7 @@ final class VizyBlock implements \ArrayAccess
     public function hasField(string $handle): bool
     {
         $layout = $this->blockType()?->getFieldLayout();
+
         return $layout?->getFieldByHandle($handle) !== null;
     }
 
