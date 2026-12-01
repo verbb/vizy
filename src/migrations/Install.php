@@ -22,6 +22,8 @@ class Install extends Migration
         $this->_createAssetUploadBatchesTable();
         $this->_createBlockTypesTable();
         $this->_createMatrixAnchorsTable();
+        // Anchor lookups by element UID need an index Craft doesn't add.
+        (new m261202_110200_element_uid_index())->safeUp();
         (new EditorConfigs())->ensureStandardConfig();
 
         return true;

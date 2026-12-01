@@ -235,11 +235,17 @@ final class ContentRecovery extends Component
             }
         }
 
-        $anchorConditions = ['or'];
+        $anchors = [];
 
+        // Explicit anchor UIDs and owner Block UIDs are looked up separately, so each can use
+        // its own index. Combined in one OR, the database reads every anchor on the install.
         if ($references !== []) {
-            $anchorConditions[] = ['e.uid' => array_keys($references)];
+            $anchors = (new Query())->from(['a' => VizyTable::MATRIX_ANCHORS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[a.id]] = [[e.id]]')
+                ->select('a.id')->where(['e.uid' => array_keys($references)])->column();
         }
+
+        $anchorConditions = ['or'];
 
         foreach ($fallbackBlocks as $fieldId => $documents) {
             foreach ($documents as $documentKey => $blockUids) {
@@ -259,10 +265,13 @@ final class ContentRecovery extends Component
             }
         }
 
-        $anchors = count($anchorConditions) === 1 ? [] : (new Query())->from(['a' => VizyTable::MATRIX_ANCHORS])
-            ->innerJoin(['e' => Table::ELEMENTS], '[[a.id]] = [[e.id]]')
-            ->select('a.id')->where($anchorConditions)->column();
-        $ids = array_map('intval', $anchors);
+        if (count($anchorConditions) > 1) {
+            $anchors = [...$anchors, ...(new Query())->from(['a' => VizyTable::MATRIX_ANCHORS])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[a.id]] = [[e.id]]')
+                ->select('a.id')->where($anchorConditions)->column()];
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $anchors)));
 
         // Follow the real ownership graph, including Matrix inside Matrix and
         // Vizy inside nested entries. UID references alone are not the content.
