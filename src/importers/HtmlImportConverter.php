@@ -167,7 +167,14 @@ final class HtmlImportConverter
                 $flushInline();
                 $blocks = [...$blocks, ...$this->_convertBlockElement($child, $depth + 1)];
             } else {
-                $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
+                foreach ($this->_convertInlineNode($child, [], $depth + 1) as $node) {
+                    if (($node['type'] ?? null) === 'image') {
+                        $flushInline();
+                        $blocks[] = $node;
+                    } else {
+                        $inline[] = $node;
+                    }
+                }
             }
         }
 
@@ -188,7 +195,7 @@ final class HtmlImportConverter
 
         return match ($tag) {
             'p' => $this->_paragraph($element, $depth),
-            'h1', 'h2', 'h3', 'h4', 'h5', 'h6' => [$this->_heading($element, (int)substr($tag, 1), $depth)],
+            'h1', 'h2', 'h3', 'h4', 'h5', 'h6' => $this->_heading($element, (int)substr($tag, 1), $depth),
             'blockquote' => $this->_blockquote($element, $depth),
             'pre' => $this->_codeBlock($element),
             'ul' => $this->_list($element, strtolower($element->getAttribute('data-type')) === 'tasklist' ? 'taskList' : 'bulletList', $depth),
@@ -230,7 +237,15 @@ final class HtmlImportConverter
                 $flushInline();
                 $blocks = [...$blocks, ...$this->_convertRuleNode($child, $rule, [], $depth + 1)];
             } else {
-                $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
+                // Split the paragraph around a resolved inline image, as for rule-mapped blocks.
+                foreach ($this->_convertInlineNode($child, [], $depth + 1) as $node) {
+                    if (($node['type'] ?? null) === 'image') {
+                        $flushInline();
+                        $blocks[] = $node;
+                    } else {
+                        $inline[] = $node;
+                    }
+                }
             }
         }
 
@@ -242,15 +257,27 @@ final class HtmlImportConverter
     private function _heading(DOMElement $element, int $level, int $depth): array
     {
         $this->_diagnoseDiscardedAttributes($element);
-        $content = $this->_trimInline($this->_convertInlineChildren($element, [], $depth));
+        $content = [];
+        $images = [];
+
+        // Splitting a heading would repeat it, so resolved inline images follow it instead.
+        foreach ($this->_convertInlineChildren($element, [], $depth) as $node) {
+            if (($node['type'] ?? null) === 'image') {
+                $images[] = $node;
+            } else {
+                $content[] = $node;
+            }
+        }
+
+        $content = $this->_trimInline($content);
 
         if (!$this->_allowsNode('heading') || !isset($this->headingLevels[$level])) {
             $this->_diagnose('disallowedHeading', "Heading level {$level} is not enabled for the destination field; its text was kept as a paragraph.", $element);
 
-            return ['type' => 'paragraph', 'content' => $content];
+            return [['type' => 'paragraph', 'content' => $content], ...$images];
         }
 
-        return ['type' => 'heading', 'attrs' => ['level' => $level], 'content' => $content];
+        return [['type' => 'heading', 'attrs' => ['level' => $level], 'content' => $content], ...$images];
     }
 
     private function _blockquote(DOMElement $element, int $depth): array
@@ -385,6 +412,13 @@ final class HtmlImportConverter
             $content[] = ['type' => 'paragraph', 'content' => []];
         }
 
+        // List and task items must start with a paragraph. When a resolved image comes first, the
+        // upgrader would otherwise wrap the whole item in a paragraph, which the editor can't edit.
+        // Items that start with another kind of block keep their existing handling.
+        if (($content[0]['type'] ?? null) === 'image') {
+            array_unshift($content, ['type' => 'paragraph', 'content' => []]);
+        }
+
         if (!$task) {
             return ['type' => 'listItem', 'content' => $content];
         }
@@ -419,7 +453,7 @@ final class HtmlImportConverter
             }
         }
 
-        $summaryContent = $summary ? $this->_trimInline($this->_convertInlineChildren($summary, [], $depth + 1)) : [];
+        $summaryContent = $summary ? $this->_trimInline($this->_inlineImagesAsText($this->_convertInlineChildren($summary, [], $depth + 1))) : [];
         $content = [];
 
         if ($contentRoot) {
@@ -449,7 +483,20 @@ final class HtmlImportConverter
 
                     $content = [...$content, ...$this->_convertBlockElement($child, $depth + 1)];
                 } else {
-                    $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
+                    foreach ($this->_convertInlineNode($child, [], $depth + 1) as $node) {
+                        if (($node['type'] ?? null) !== 'image') {
+                            $inline[] = $node;
+
+                            continue;
+                        }
+
+                        if ($inline !== []) {
+                            $content[] = ['type' => 'paragraph', 'content' => $this->_trimInline($inline)];
+                            $inline = [];
+                        }
+
+                        $content[] = $node;
+                    }
                 }
             }
 
@@ -761,6 +808,12 @@ final class HtmlImportConverter
         if ($tag === 'img') {
             $this->_diagnose('inlineImageMoved', 'An inline image was converted at the nearest block boundary.', $node);
             $fallback = $this->_image($node);
+
+            // A resolved image is a block node. Return it as is so the enclosing paragraph, heading or
+            // container can place it at the nearest block boundary.
+            if (($fallback[0]['type'] ?? null) === 'image') {
+                return $fallback;
+            }
 
             return $this->_blocksAsInlineText($fallback);
         }
@@ -1159,7 +1212,7 @@ final class HtmlImportConverter
 
         $content = match ($rule->content) {
             HtmlImportRule::CONTENT_BLOCK => $this->_convertBlockChildren($element, $depth),
-            HtmlImportRule::CONTENT_INLINE => $this->_trimInline($this->_convertInlineChildren($element, $marks, $depth)),
+            HtmlImportRule::CONTENT_INLINE => $this->_trimInline($this->_inlineImagesAsText($this->_convertInlineChildren($element, $marks, $depth))),
             default => [],
         };
         $node = array_filter([
@@ -1213,6 +1266,31 @@ final class HtmlImportConverter
         $value = trim(implode(' ', array_filter($text, static fn(string $part): bool => trim($part) !== '')));
 
         return $value === '' ? [] : [['type' => 'text', 'text' => $value]];
+    }
+
+    /**
+     * Keeps the alternative text of resolved inline images in inline content that can't be split
+     * around a block, such as a details summary, as an unresolved image does.
+     */
+    private function _inlineImagesAsText(array $nodes): array
+    {
+        $result = [];
+
+        foreach ($nodes as $node) {
+            if (($node['type'] ?? null) !== 'image') {
+                $result[] = $node;
+
+                continue;
+            }
+
+            $alt = trim((string)($node['attrs']['alt'] ?? ''));
+
+            if ($alt !== '') {
+                $result[] = ['type' => 'text', 'text' => $alt];
+            }
+        }
+
+        return $result;
     }
 
     /**

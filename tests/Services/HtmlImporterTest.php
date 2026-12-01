@@ -505,3 +505,88 @@ it('still reports lossy markup after a stray closing tag', function() {
     ])
         ->and(Vizy::$plugin->getContentText()->project($result->document(), 1000))->toContain('One', 'Two', 'Three');
 });
+
+it('moves resolved inline images to the nearest block boundary', function(string $html, array $types, array $texts) {
+    $assetUid = '12345678-1234-4234-8234-123456789012';
+    $options = new HtmlImportOptions(assetResolver: static fn(string $src): string => $assetUid);
+    $result = Vizy::$plugin->getHtmlImporter()->convert($html, VizyFixtureFactory::vizyField(), $options);
+    $nodes = $result->document()->content()->nodes();
+    $images = array_values(array_filter($nodes, static fn(array $node): bool => $node['type'] === 'image'));
+    $text = static function(array $node) use (&$text): string {
+        return ($node['text'] ?? '') . implode('', array_map($text, $node['content'] ?? []));
+    };
+
+    expect(array_map(static fn($diagnostic): string => $diagnostic->code, $result->diagnostics()))->toBe(['inlineImageMoved'])
+        ->and(array_column($nodes, 'type'))->toBe($types)
+        ->and(array_map($text, $nodes))->toBe($texts)
+        ->and($images[0]['attrs'])->toMatchArray([
+            'assetUid' => $assetUid,
+            'altMode' => 'custom',
+            'alt' => 'Photo',
+        ]);
+})->with([
+    'paragraph' => ['<p><img src="/photo.jpg" alt="Photo"></p>', ['image'], ['']],
+    'between text' => ['<p>Intro <img src="/photo.jpg" alt="Photo"> text</p>', ['paragraph', 'image', 'paragraph'], ['Intro', '', 'text']],
+    'link' => ['<p><a href="https://example.com/"><img src="/photo.jpg" alt="Photo"></a></p>', ['image'], ['']],
+    'mark' => ['<p><strong><img src="/photo.jpg" alt="Photo"></strong></p>', ['image'], ['']],
+    'heading' => ['<h2>Title <img src="/photo.jpg" alt="Photo"></h2>', ['heading', 'image'], ['Title', '']],
+    'div' => ['<div>Intro <a href="https://example.com/"><img src="/photo.jpg" alt="Photo"></a> text</div>', ['paragraph', 'image', 'paragraph'], ['Intro', '', 'text']],
+]);
+
+it('keeps the alternative text of resolved inline images that cannot be moved', function() {
+    $field = VizyFixtureFactory::vizyField();
+    $manifest = Vizy::$plugin->getEditorManifests()->build($field);
+    $manifest['enabledNodes'] = array_values(array_unique([...$manifest['enabledNodes'], 'details']));
+    $manifest['internalNodes'] = array_values(array_unique([...$manifest['internalNodes'], 'detailsSummary', 'detailsContent']));
+    $options = new HtmlImportOptions(assetResolver: static fn(string $src): string => '12345678-1234-4234-8234-123456789012');
+    $result = (new HtmlImportConverter($field, $manifest, $options, []))->convert(
+        '<details><summary>More <img src="/icon.jpg" alt="Icon"></summary><p>Answer</p></details>',
+    );
+    $summary = $result->document()->content()->nodes()[0]['content'][0];
+
+    expect($summary['content'])->toBe([
+        ['type' => 'text', 'text' => 'More '],
+        ['type' => 'text', 'text' => 'Icon'],
+    ]);
+});
+
+it('keeps the alternative text of unresolved inline images in place', function() {
+    $result = Vizy::$plugin->getHtmlImporter()->convert('<p>Intro <img src="/photo.jpg" alt="Photo"> text</p>', VizyFixtureFactory::vizyField());
+
+    expect(array_map(static fn($diagnostic): string => $diagnostic->code, $result->diagnostics()))->toBe(['inlineImageMoved', 'unresolvedImage'])
+        ->and($result->document()->content()->nodes())->toBe([
+            ['type' => 'paragraph', 'content' => [
+                ['type' => 'text', 'text' => 'Intro '],
+                ['type' => 'text', 'text' => 'Photo'],
+                ['type' => 'text', 'text' => ' text'],
+            ]],
+        ]);
+});
+
+it('starts list items with a paragraph when a resolved inline image comes first', function(string $html, array $types, array $texts) {
+    $field = VizyFixtureFactory::vizyField();
+    $manifest = Vizy::$plugin->getEditorManifests()->build($field);
+    $manifest['enabledNodes'] = array_values(array_unique([...$manifest['enabledNodes'], 'taskList']));
+    $manifest['internalNodes'] = array_values(array_unique([...$manifest['internalNodes'], 'taskItem']));
+    $options = new HtmlImportOptions(assetResolver: static fn(string $src): string => '12345678-1234-4234-8234-123456789012');
+    $result = (new HtmlImportConverter($field, $manifest, $options, []))->convert($html);
+    $text = static function(array $node) use (&$text): string {
+        return ($node['text'] ?? '') . implode('', array_map($text, $node['content'] ?? []));
+    };
+
+    // The stored JSON is parsed again, with the upgrader, whenever it's loaded.
+    $stored = (new \verbb\vizy\document\DocumentParser())->parse(json_decode($result->document()->toJson(), true), null, $field);
+    $item = $stored->content()->nodes()[0]['content'][0];
+
+    expect(array_map(static fn($diagnostic): string => $diagnostic->code, $result->diagnostics()))->toBe(['inlineImageMoved'])
+        ->and($stored->toArray())->toBe($result->document()->toArray())
+        ->and(array_column($item['content'], 'type'))->toBe($types)
+        ->and($item['content'][0]['content'] ?? [])->toBe([])
+        ->and(array_map($text, $item['content']))->toBe($texts)
+        ->and($item['content'][1]['attrs']['alt'])->toBe('Photo');
+})->with([
+    'image paragraph' => ['<ul><li><p><img src="/photo.jpg" alt="Photo"></p></li></ul>', ['paragraph', 'image'], ['', '']],
+    'linked logo' => ['<ul><li><a href="https://example.com/"><img src="/photo.jpg" alt="Photo"></a></li></ul>', ['paragraph', 'image'], ['', '']],
+    'image followed by text' => ['<ol><li><p><img src="/photo.jpg" alt="Photo"> caption</p></li></ol>', ['paragraph', 'image', 'paragraph'], ['', '', 'caption']],
+    'task item' => ['<ul data-type="taskList"><li data-type="taskItem" data-checked="false"><div><p><img src="/photo.jpg" alt="Photo"></p></div></li></ul>', ['paragraph', 'image'], ['', '']],
+]);

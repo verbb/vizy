@@ -47,6 +47,7 @@
 - Fixed links to entries, assets and categories in CKEditor and Redactor content breaking when converting the field to Vizy or importing its HTML, such as with Feed Me. Links to other elements, such as Commerce products, are now kept as written so later support for them applies to imported content. GraphQL and MCP raw link attributes now show these reference tags as written.
 - Fixed the space between two formatted words or links in list items, table cells, quotes and other blocks going missing when converting rich text fields to Vizy or importing HTML, such as “Phone: 123” becoming “Phone:123”.
 - Fixed content after an unmatched closing tag, such as a stray `</div>`, being dropped when converting rich text fields to Vizy or importing HTML.
+- Fixed the HTML importer removing images inside paragraphs, links and headings when an asset resolver mapped them to an asset. They’re now placed before or after the surrounding text.
 
 ## 4.1.1 - 2026-11-30
 
