@@ -61,11 +61,6 @@ final class EditorManifests extends Component
             ];
         }
 
-        $diagnostics = [
-            ...$editorConfigs->getFieldDiagnostics($field),
-            ...\verbb\vizy\Vizy::$plugin->getBlockTypes()->getSchemaDiagnostics(),
-            ...($config['diagnostics'] ?? []),
-        ];
         $enabled = $config
             ? [
                 // The resolved schema, not the author's selection: the editor needs the
@@ -78,7 +73,11 @@ final class EditorManifests extends Component
             ]
             : \verbb\vizy\Vizy::$plugin->getExtensions()->resolveEnabled([], []);
 
+        // Each Block Type's own settings, without its icon SVG. They form the memo key below, so
+        // the costly work (icon lookups, schema diagnostics, hashing the whole payload) only
+        // happens on a miss. An icon name always resolves to the same SVG within a request.
         $blockTypes = [];
+        $iconValues = [];
 
         foreach (\verbb\vizy\Vizy::$plugin->getBlockTypes()->getAllBlockTypes() as $type) {
             $layout = $type->getFieldLayout();
@@ -113,7 +112,8 @@ final class EditorManifests extends Component
                 'fieldLayoutHash' => hash('sha256', $this->_stableJson($layoutConfig)),
                 'color' => $type->color,
                 // Configured icon only — no fallback glyph in Block header (Matrix parity).
-                'iconSvg' => Vizy::$plugin->getIcons()->blockTypeIconSvg($type->icon),
+                // Resolved after the memo check.
+                'iconSvg' => null,
                 // Portable preview path resolved to a CP action URL (may be null).
                 'previewImage' => $type->previewImage,
                 'previewImageUrl' => Vizy::$plugin->getBlockPreviewImages()->resolveUrl($type->previewImage),
@@ -129,11 +129,11 @@ final class EditorManifests extends Component
                 ],
                 'layoutTabLabels' => $layoutTabLabels,
             ];
+            $iconValues[(string)$type->uid] = is_string($type->icon) ? trim($type->icon) : '';
         }
 
         ksort($blockTypes);
-
-        $insertionItems = $this->_buildInsertionItems($field, $blockTypes, $enabled['nodes'], $enabled['internalNodes']);
+        ksort($iconValues);
 
         $fieldPolicy = [
             'fieldUid' => (string)($field->uid ?? ''),
@@ -162,22 +162,45 @@ final class EditorManifests extends Component
             // Project default for consecutive same-type nesting.
             'sameBlockTypeMaxDepth' => BlockTypes::SAME_BLOCK_TYPE_MAX_DEPTH,
         ];
-        $schemaPayload = ['field' => $fieldPolicy, 'blockTypes' => $blockTypes, 'insertionItems' => $insertionItems];
-        $schemaRevision = hash('sha256', $this->_stableJson($schemaPayload));
         $configIdentity = [
             'id' => $configId,
             'revision' => $config['revision'] ?? 'missing',
             'hash' => $config['hash'] ?? null,
         ];
+        // Everything the schema payload is built from: insertion items follow from the field,
+        // the Block Types, their icons and the config's enabled nodes.
         $cacheKey = hash('sha256', $this->_stableJson([
             'registry' => \verbb\vizy\Vizy::$plugin->getExtensions()->getRevision(),
             'config' => $configIdentity,
-            'schema' => $schemaRevision,
+            'field' => $fieldPolicy,
+            'blockTypes' => $blockTypes,
+            'icons' => $iconValues,
         ]));
 
         if (isset($this->cache[$cacheKey])) {
             return $this->cache[$cacheKey];
         }
+
+        // One pass over the icon catalogue for every Block Type, rather than a full scan per
+        // icon. A name the catalogue doesn't list falls back to the single lookup, as before.
+        $icons = Vizy::$plugin->getIcons();
+        $wantedIcons = array_values(array_unique(array_filter($iconValues, static fn(string $value): bool => $value !== '')));
+        $iconSvgs = $wantedIcons !== [] ? $icons->getSvgsForValues($wantedIcons) : [];
+
+        foreach ($iconValues as $uid => $value) {
+            if (isset($blockTypes[$uid]) && $value !== '') {
+                $blockTypes[$uid]['iconSvg'] = $iconSvgs[$value] ?? $icons->getSvgForValue($value);
+            }
+        }
+
+        $diagnostics = [
+            ...$editorConfigs->getFieldDiagnostics($field),
+            ...\verbb\vizy\Vizy::$plugin->getBlockTypes()->getSchemaDiagnostics(),
+            ...($config['diagnostics'] ?? []),
+        ];
+        $insertionItems = $this->_buildInsertionItems($field, $blockTypes, $enabled['nodes'], $enabled['internalNodes'], $iconSvgs);
+        $schemaPayload = ['field' => $fieldPolicy, 'blockTypes' => $blockTypes, 'insertionItems' => $insertionItems];
+        $schemaRevision = hash('sha256', $this->_stableJson($schemaPayload));
 
         $payload = [
             'manifestVersion' => 1,
@@ -460,6 +483,7 @@ final class EditorManifests extends Component
         array $blockTypes,
         array $enabledNodes,
         array $internalNodes,
+        array $iconSvgs,
     ): array {
         $surfaces = ['browse', 'empty', 'inline', 'keyboard', 'slash'];
         $internal = array_fill_keys($internalNodes, true);
@@ -506,7 +530,7 @@ final class EditorManifests extends Component
                 'blockTypeUid' => $uid,
                 'label' => $label,
                 'description' => null,
-                'icon' => $this->_insertionIconForBlockUid((string)$uid),
+                'icon' => $this->_insertionIconForBlockUid((string)$uid, $iconSvgs),
                 'previewImageUrl' => is_string($type['previewImageUrl'] ?? null)
                     ? $type['previewImageUrl']
                     : null,
@@ -624,9 +648,20 @@ final class EditorManifests extends Component
         return array_values($items);
     }
 
-    private function _insertionIconForBlockUid(string $uid): array
+    private function _insertionIconForBlockUid(string $uid, array $iconSvgs): array
     {
         $type = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($uid);
+        $value = is_string($type?->icon) ? trim($type->icon) : '';
+
+        // Already resolved with the Block Types' icons. Same shape as `blockTypeInsertionIcon()`,
+        // which still handles a name the catalogue doesn't list.
+        if ($value !== '' && isset($iconSvgs[$value])) {
+            return [
+                'name' => $value,
+                'svg' => $iconSvgs[$value],
+                'color' => $type->color,
+            ];
+        }
 
         return Vizy::$plugin->getIcons()->blockTypeInsertionIcon($type?->icon, $type?->color);
     }
