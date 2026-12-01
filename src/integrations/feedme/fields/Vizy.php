@@ -33,9 +33,15 @@ class Vizy extends Field implements FieldInterface
         return 'vizy/_integrations/feed-me/fields/vizy';
     }
 
-    public function parseField(): string
+    public function parseField(): ?string
     {
         $value = $this->fetchValue() ?? null;
+
+        // With Set Empty Values off, an empty or missing value must keep the existing content, as it
+        // does for Feed Me's own fields. Feed Me skips a field when this returns `null`.
+        if (($value === null || $value === '' || $value === []) && !($this->feed['setEmptyValues'] ?? false)) {
+            return null;
+        }
 
         $adapter = new FeedMeDocumentAdapter();
 

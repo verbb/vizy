@@ -48,6 +48,7 @@
 - Fixed the space between two formatted words or links in list items, table cells, quotes and other blocks going missing when converting rich text fields to Vizy or importing HTML, such as “Phone: 123” becoming “Phone:123”.
 - Fixed content after an unmatched closing tag, such as a stray `</div>`, being dropped when converting rich text fields to Vizy or importing HTML.
 - Fixed the HTML importer removing images inside paragraphs, links and headings when an asset resolver mapped them to an asset. They’re now placed before or after the surrounding text.
+- Fixed Feed Me imports clearing Vizy fields when a feed value was empty or missing and Set Empty Values was off. Feeds that relied on this to clear Vizy fields now need Set Empty Values turned on.
 
 ## 4.1.1 - 2026-11-30
 

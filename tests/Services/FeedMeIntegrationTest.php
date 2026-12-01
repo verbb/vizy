@@ -155,6 +155,33 @@ it('rejects Feed Me nodes disabled by the Editor Config without replacing saved 
     expect($saved->getFieldValue($field->handle)->toArray())->toBe($before);
 })->group('feed-me');
 
+it('skips empty Feed Me values when Set Empty Values is off', function(array $feedData) {
+    $field = VizyFixtureFactory::vizyField();
+    $owner = VizyFixtureFactory::entry('Existing Feed Me content');
+    $value = FeedMe::$plugin->fields->parseField(new FeedModel(['setEmptyValues' => false]), $owner,
+        $feedData, $field->handle, ['field' => VizyField::class, 'node' => 'article/body']);
+
+    expect($value)->toBeNull();
+})->with([
+    'empty value' => [['article/title' => 'Existing', 'article/body' => '']],
+    'missing node' => [['article/title' => 'Existing']],
+])->group('feed-me');
+
+it('clears Vizy content for empty Feed Me values when Set Empty Values is on', function(array $feedData) {
+    $field = VizyFixtureFactory::vizyField();
+    $owner = VizyFixtureFactory::entry('Cleared Feed Me content');
+    $value = FeedMe::$plugin->fields->parseField(new FeedModel(['setEmptyValues' => true]), $owner,
+        $feedData, $field->handle, ['field' => VizyField::class, 'node' => 'article/body']);
+    $owner->setFieldValue($field->handle, $value);
+
+    expect(json_decode($value, true, flags: JSON_THROW_ON_ERROR))->toBe(['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => []])
+        ->and(Craft::$app->getElements()->saveElement($owner))->toBeTrue()
+        ->and(Entry::find()->id($owner->id)->status(null)->one()->getFieldValue($field->handle)->isEmpty())->toBeTrue();
+})->with([
+    'empty value' => [['article/title' => 'Cleared', 'article/body' => '']],
+    'missing node' => [['article/title' => 'Cleared']],
+])->group('feed-me');
+
 it('maps matched inline HTML to an explicit Vizy Block and placement', function() {
     $fixture = feedMeBlockMappingFixture(new \craft\fields\PlainText([
         'name' => 'Image source',
