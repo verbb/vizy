@@ -261,3 +261,86 @@ it('copies Matrix rows inside blocks to every site when a fresh entry is created
     'in a block' => [false],
     'in a nested Vizy field' => [true],
 ]);
+
+it('only reports a content conflict when another site save changed this site’s value', function(string $method, ?string $format, bool $conflicts) {
+    $schema = multisitePropagationSchema(method: $method, format: $format);
+    [$siteA, $siteB] = $schema['sites'];
+    $handle = $schema['field']->handle;
+
+    $entry = new Entry([
+        'sectionId' => $schema['section']->id,
+        'typeId' => Craft::$app->getEntries()->getEntryTypesBySectionId($schema['section']->id)[0]->id,
+        'siteId' => $siteA->id,
+        'title' => 'Version scope',
+    ]);
+    $entry->setFieldValue($handle, multisitePropagationDocument($schema, 'English'));
+    expect(Craft::$app->getElements()->saveElement($entry, false))->toBeTrue();
+
+    // The site A editor opens the field, then another editor saves site B.
+    $source = Entry::find()->id($entry->id)->siteId($siteA->id)->status(null)->one();
+    $posted = Json::decode(multisitePropagationDocument($schema, 'Edited on A'));
+    $posted['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($source, $schema['field']);
+
+    $target = Entry::find()->id($entry->id)->siteId($siteB->id)->status(null)->one();
+    $target->setFieldValue($handle, multisitePropagationDocument($schema, 'Edited on B'));
+    expect(Craft::$app->getElements()->saveElement($target, false))->toBeTrue();
+
+    $source = Entry::find()->id($entry->id)->siteId($siteA->id)->status(null)->one();
+    $source->setFieldValue($handle, $posted);
+    $save = fn() => Craft::$app->getElements()->saveElement($source, false);
+
+    if ($conflicts) {
+        expect($save)->toThrow(\verbb\vizy\exceptions\ContentConflictException::class);
+
+        return;
+    }
+
+    expect($save())->toBeTrue()
+        ->and(multisitePropagationText($schema, $entry->id, $siteA->id))->toBe(['Edited on A paragraph', 'Edited on A block'])
+        ->and(multisitePropagationText($schema, $entry->id, $siteB->id))->toBe(['Edited on B paragraph', 'Edited on B block']);
+})->with([
+    'site' => [Field::TRANSLATION_METHOD_SITE, null, false],
+    'custom' => [Field::TRANSLATION_METHOD_CUSTOM, '{site.handle}', false],
+    'not translatable' => [Field::TRANSLATION_METHOD_NONE, null, true],
+    'language' => [Field::TRANSLATION_METHOD_LANGUAGE, null, true],
+    'site group' => [Field::TRANSLATION_METHOD_SITE_GROUP, null, true],
+]);
+
+it('compares language and site group keys without loading the owner on other sites', function(string $method, ?string $format, bool $loadsOwner) {
+    $schema = multisitePropagationSchema(method: $method, format: $format);
+    [$siteA, $siteB] = $schema['sites'];
+    $entry = new Entry([
+        'sectionId' => $schema['section']->id,
+        'typeId' => Craft::$app->getEntries()->getEntryTypesBySectionId($schema['section']->id)[0]->id,
+        'siteId' => $siteA->id,
+        'title' => 'Version cost',
+    ]);
+    $entry->setFieldValue($schema['field']->handle, multisitePropagationDocument($schema, 'English'));
+    expect(Craft::$app->getElements()->saveElement($entry, false))->toBeTrue();
+    $source = Entry::find()->id($entry->id)->siteId($siteA->id)->status(null)->one();
+
+    // Count element queries for this owner on the other site while a version is issued.
+    $loads = 0;
+    $count = function(\yii\base\Event $event) use ($entry, $siteB, &$loads): void {
+        $query = $event->sender;
+
+        if (in_array($entry->id, array_map('intval', (array)$query->id), true)
+            && in_array($siteB->id, array_map('intval', (array)$query->siteId), true)) {
+            $loads++;
+        }
+    };
+    \yii\base\Event::on(\craft\elements\db\EntryQuery::class, \craft\elements\db\ElementQuery::EVENT_BEFORE_PREPARE, $count);
+
+    try {
+        Vizy::$plugin->getContentVersions()->issue($source, $schema['field']);
+    } finally {
+        \yii\base\Event::off(\craft\elements\db\EntryQuery::class, \craft\elements\db\ElementQuery::EVENT_BEFORE_PREPARE, $count);
+    }
+
+    // Only a custom key format needs the owner on the other site to render its key.
+    expect($loads > 0)->toBe($loadsOwner);
+})->with([
+    'language' => [Field::TRANSLATION_METHOD_LANGUAGE, null, false],
+    'site group' => [Field::TRANSLATION_METHOD_SITE_GROUP, null, false],
+    'custom' => [Field::TRANSLATION_METHOD_CUSTOM, '{site.handle}', true],
+]);

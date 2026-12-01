@@ -9,6 +9,7 @@ use verbb\vizy\helpers\EmbeddedOwners;
 use Craft;
 use craft\base\Component;
 use craft\base\ElementInterface;
+use craft\base\Field;
 use craft\db\Table;
 use craft\helpers\Json;
 
@@ -36,7 +37,7 @@ final class ContentVersions extends Component
     {
         $embedded = EmbeddedOwners::scope($owner);
         $owner = $embedded['owner'] ?? $owner;
-        $snapshot = $embedded ? $this->_embeddedSnapshot($owner, $embedded['path'][0]['placementUid']) : Vizy::$plugin->getContentRecovery()->snapshot($owner, $field);
+        $snapshot = $embedded ? $this->_embeddedSnapshot($owner, $embedded['path'][0]['placementUid']) : $this->_translationSnapshot($owner, $field);
         $payload = ['purpose' => 'vizy-content-version', 'ownerId' => (int)$owner->id,
             'siteId' => (int)$owner->siteId, 'ownerClass' => $owner::class,
             'fieldUid' => $field->uid, 'placementUid' => $snapshot['placementUid'],
@@ -118,7 +119,7 @@ final class ContentVersions extends Component
             throw new RuntimeException('The original Vizy owner is no longer available. No submitted content has been discarded.');
         }
 
-        $snapshot = $embedded ? $this->_embeddedSnapshot($source, $embedded['path'][0]['placementUid'], true) : Vizy::$plugin->getContentRecovery()->snapshot($source, $field, true);
+        $snapshot = $embedded ? $this->_embeddedSnapshot($source, $embedded['path'][0]['placementUid'], true) : $this->_translationSnapshot($source, $field, true);
 
         if (!hash_equals($version['hash'], Vizy::$plugin->getContentRecovery()->hash($snapshot))) {
             throw new ContentConflictException($source);
@@ -135,6 +136,66 @@ final class ContentVersions extends Component
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * Another site's copy of a field with a different translation key can't be
+     * changed by this owner's save or overwrite it, so only the sites sharing the
+     * owner's translation key take part in the version. The nested `tables` stay
+     * whole, because Matrix rows inside a Block can be shared across sites.
+     */
+    private function _translationSnapshot(ElementInterface $owner, VizyField $field, bool $lock = false): array
+    {
+        $snapshot = Vizy::$plugin->getContentRecovery()->snapshot($owner, $field, $lock);
+
+        if ($field->translationMethod === Field::TRANSLATION_METHOD_NONE || !$owner->id) {
+            return $snapshot;
+        }
+
+        $ownerKey = $field->getTranslationKey($owner);
+        $sites = [];
+
+        foreach ($snapshot['sites'] as $site) {
+            if ($site['siteId'] === (int)$owner->siteId) {
+                $sites[] = $site;
+
+                continue;
+            }
+
+            // A per-site key only matches the owner's own site.
+            if ($field->translationMethod === Field::TRANSLATION_METHOD_SITE) {
+                continue;
+            }
+
+            // Language and site group keys depend only on the site, as in Craft's
+            // ElementHelper::translationKey(), so they don't need the owner loaded.
+            // An unknown site is kept, so the check stays conservative.
+            if (in_array($field->translationMethod, [Field::TRANSLATION_METHOD_LANGUAGE, Field::TRANSLATION_METHOD_SITE_GROUP], true)) {
+                $otherSite = Craft::$app->getSites()->getSiteById($site['siteId'], true);
+                $ownerSite = $owner->getSite();
+                $shared = $field->translationMethod === Field::TRANSLATION_METHOD_LANGUAGE
+                    ? $otherSite?->language === $ownerSite->language
+                    : $otherSite?->groupId === $ownerSite->groupId;
+
+                if (!$otherSite || $shared) {
+                    $sites[] = $site;
+                }
+
+                continue;
+            }
+
+            // A custom key reads the owner on that site, as Craft's propagation does.
+            // A site whose owner can't be loaded is kept, so the check stays conservative.
+            $siteOwner = Craft::$app->getElements()->getElementById((int)$owner->id, $owner::class, $site['siteId']);
+
+            if (!$siteOwner || $field->getTranslationKey($siteOwner) === $ownerKey) {
+                $sites[] = $site;
+            }
+        }
+
+        $snapshot['sites'] = $sites;
+
+        return $snapshot;
+    }
 
     private function _embeddedSnapshot(ElementInterface $owner, string $placement, bool $lock = false): array
     {

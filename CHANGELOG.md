@@ -49,6 +49,7 @@
 - Fixed content after an unmatched closing tag, such as a stray `</div>`, being dropped when converting rich text fields to Vizy or importing HTML.
 - Fixed the HTML importer removing images inside paragraphs, links and headings when an asset resolver mapped them to an asset. They’re now placed before or after the surrounding text.
 - Fixed Feed Me imports clearing Vizy fields when a feed value was empty or missing and Set Empty Values was off. Feeds that relied on this to clear Vizy fields now need Set Empty Values turned on.
+- Fixed a save on one site raising a false “This content changed elsewhere” conflict for an editor working on another site, when the Vizy field is translated for each site. Blocks with Matrix rows can still report a conflict from another site’s save.
 
 ## 4.1.1 - 2026-11-30
 
