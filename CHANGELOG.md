@@ -6,6 +6,9 @@
 - Added support for Craft’s MCP server on Craft 5.12.1 or later. AI clients can read a Vizy field’s text, links and block field values, and save changes to it with Craft’s `elements_update` tool. See [MCP](https://verbb.io/craft-plugins/vizy/docs/v4/integrations/mcp).
 - Added `_<handle>` GraphQL fields for Block Type fields whose handle is also a Vizy field name, such as `text` or `type`, which could return the wrong value. These fields log a deprecation warning, and new Block Type fields, including those saved through `BlockTypes::saveBlockType()`, can no longer use these handles.
 
+### Changed
+- Blocks whose Block Type template doesn’t exist are now skipped with a logged warning, as in Vizy 3, instead of the page failing to render. Templates passed to `render()` in the `blockTemplates` option must still exist.
+
 ### Fixed
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))
 - Fixed a low-severity content authorization vulnerability.
@@ -18,6 +21,7 @@
 - Fixed links and formatting being split around emoji and line breaks on the front end, and links made of only an emoji not rendering. A link that spans an emoji or a line break now renders as one link, as it shows in the editor. GraphQL `html` for these nodes now includes the link or formatting tags.
 - Fixed SMS links not rendering on the front end or in GraphQL, including SMS links upgraded from Vizy 3. HTML imports and To Vizy conversions now keep SMS links instead of dropping them.
 - Fixed unlisted Vimeo videos in Media Embeds not playing, because their private link hash was dropped. YouTube embeds now also keep their start time and playlist.
+- Fixed entry revisions, and entries viewed by users who can’t edit them, failing to load in the control panel when a block’s Block Type template didn’t exist.
 
 ## 4.1.1 - 2026-11-30
 

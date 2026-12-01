@@ -17,6 +17,7 @@ use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\helpers\Template;
 use craft\web\View;
+use craft\web\twig\TemplateLoaderException;
 
 use Twig\Markup;
 
@@ -32,6 +33,7 @@ final class Renderer extends Component
     // =========================================================================
 
     private array $_templateAvailability = [];
+    private array $_missingBlockTemplates = [];
 
 
     // Public Methods
@@ -354,7 +356,8 @@ final class Renderer extends Component
             return '';
         }
 
-        $template = $config['blockTemplates'][$type->uid] ?? $type->template;
+        $configured = $config['blockTemplates'][$type->uid] ?? null;
+        $template = $configured ?? $type->template;
 
         if (!$template) {
             return '';
@@ -365,7 +368,30 @@ final class Renderer extends Component
             'type' => $type,
         ]);
 
-        return Craft::$app->getView()->renderTemplate($template, $variables, View::TEMPLATE_MODE_SITE);
+        try {
+            return Craft::$app->getView()->renderTemplate($template, $variables, View::TEMPLATE_MODE_SITE);
+        } catch (TemplateLoaderException $exception) {
+            // A Block Type's own template may not exist in this environment yet, or may be a
+            // stale path copied from Vizy 3. Skip the Block, as Vizy 3 did, so the page and the
+            // CP's read-only views still render. Asking the loader itself, rather than checking
+            // first, keeps custom Twig loaders and per-site template folders working. Explicit
+            // `blockTemplates`, a missing include inside the template and Twig errors still throw.
+            if ($configured !== null || $exception->template !== $template) {
+                throw $exception;
+            }
+
+            // Warn once per template rather than once per Block.
+            if (!isset($this->_missingBlockTemplates[$template])) {
+                $this->_missingBlockTemplates[$template] = true;
+
+                Vizy::warning('Skipped Vizy blocks of the “{handle}” Block Type because its template “{template}” doesn’t exist.', [
+                    'handle' => $type->handle,
+                    'template' => $template,
+                ]);
+            }
+
+            return '';
+        }
     }
 
     private function _renderTemplate(string $kind, string $type, array $config): ?string

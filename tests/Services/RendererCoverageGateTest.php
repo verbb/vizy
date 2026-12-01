@@ -588,6 +588,167 @@ TWIG,
     }
 });
 
+it('skips a Block whose Block Type template is missing and logs it, while explicit blockTemplates still fail', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    $typeUid = StringHelper::UUID();
+    $missing = '_vizy-missing-' . StringHelper::randomString(8) . '/callout';
+    $type = new \verbb\vizy\models\BlockType([
+        'uid' => $typeUid,
+        'name' => 'Missing Template',
+        'handle' => 'missingTemplate' . StringHelper::randomString(5),
+        'template' => $missing,
+    ]);
+    $type->setFieldLayout(new \craft\models\FieldLayout([
+        'uid' => StringHelper::UUID(),
+        'type' => \verbb\vizy\elements\Block::class,
+    ]));
+    expect(Vizy::$plugin->getBlockTypes()->saveBlockType($type))->toBeTrue();
+
+    $owner = new Entry(['title' => 'Missing template owner']);
+    $field = new VizyField(['name' => 'Body', 'handle' => 'body']);
+    $document = (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Before']]],
+            [
+                'type' => 'vizyBlock',
+                'attrs' => [
+                    'blockUid' => StringHelper::UUID(),
+                    'blockTypeUid' => $typeUid,
+                    'enabled' => true,
+                    'fieldSlots' => [],
+                ],
+                'content' => [],
+            ],
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'After']]],
+        ],
+    ], $owner, $field);
+    $logged = count(Craft::getLogger()->messages);
+
+    // Front end (Q5) and the CP revision and read-only views, which render through getStaticHtml() (F-026).
+    expect((string)$document->render())->toBe('<p>Before</p><p>After</p>')
+        ->and($field->getStaticHtml($document, $owner))->toContain('<p>Before</p><p>After</p>');
+
+    $warnings = array_values(array_filter(
+        array_slice(Craft::getLogger()->messages, $logged),
+        static fn(array $message) => $message[1] === \yii\log\Logger::LEVEL_WARNING && str_contains((string)$message[0], $missing),
+    ));
+
+    expect($warnings)->not->toBeEmpty()
+        ->and((string)$warnings[0][0])->toContain($type->handle)
+        // Explicit per-render template config still fails loudly.
+        ->and(fn() => (string)$document->render(['blockTemplates' => [$typeUid => $missing]]))->toThrow(\Twig\Error\LoaderError::class);
+});
+
+/**
+ * A saved Block Type using `$template`, in a document of `Before`, the Block and `After`.
+ */
+function vizyRendererTemplateDocument(string $template): VizyDocument
+{
+    $typeUid = StringHelper::UUID();
+    $type = new \verbb\vizy\models\BlockType([
+        'uid' => $typeUid,
+        'name' => 'Template Boundary',
+        'handle' => 'templateBoundary' . StringHelper::randomString(5),
+        'template' => $template,
+    ]);
+    $type->setFieldLayout(new \craft\models\FieldLayout([
+        'uid' => StringHelper::UUID(),
+        'type' => \verbb\vizy\elements\Block::class,
+    ]));
+    expect(Vizy::$plugin->getBlockTypes()->saveBlockType($type))->toBeTrue();
+
+    return (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Before']]],
+            [
+                'type' => 'vizyBlock',
+                'attrs' => ['blockUid' => StringHelper::UUID(), 'blockTypeUid' => $typeUid, 'enabled' => true, 'fieldSlots' => []],
+                'content' => [],
+            ],
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'After']]],
+        ],
+    ], new Entry(['title' => 'Template boundary owner']), new VizyField(['name' => 'Body', 'handle' => 'body']));
+}
+
+/**
+ * Runs `$callback` with a temporary site templates folder holding `$files`.
+ */
+function vizyRendererWithTemplates(array $files, callable $callback): void
+{
+    $view = Craft::$app->getView();
+    $previousMode = $view->getTemplateMode();
+    $previousPath = $view->getTemplatesPath();
+    $path = sys_get_temp_dir() . '/vizy-block-templates-' . StringHelper::randomString(8);
+    \craft\helpers\FileHelper::createDirectory($path);
+
+    foreach ($files as $name => $contents) {
+        \craft\helpers\FileHelper::writeToFile($path . '/' . $name, $contents);
+    }
+
+    $view->setTemplateMode(\craft\web\View::TEMPLATE_MODE_SITE);
+    $view->setTemplatesPath($path);
+
+    try {
+        $callback($path);
+    } finally {
+        $view->setTemplatesPath($previousPath);
+        $view->setTemplateMode($previousMode);
+        \craft\helpers\FileHelper::removeDirectory($path);
+    }
+}
+
+it('still fails when a Block Type template exists but has a Twig error', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    vizyRendererWithTemplates(['_vizy/blocks/broken.twig' => '{% if %}broken{% endif %}'], function() {
+        $document = vizyRendererTemplateDocument('_vizy/blocks/broken');
+
+        expect(fn() => (string)$document->render())->toThrow(\Twig\Error\SyntaxError::class);
+    });
+});
+
+it('still fails when a Block Type template includes a missing partial', function() {
+    Vizy::$plugin->getExtensions()->reset();
+    $partial = '_vizy/partials/missing-' . StringHelper::randomString(8);
+
+    vizyRendererWithTemplates(['_vizy/blocks/includes.twig' => "<div>{% include '{$partial}' %}</div>"], function() use ($partial) {
+        $document = vizyRendererTemplateDocument('_vizy/blocks/includes');
+
+        expect(fn() => (string)$document->render())->toThrow(\Twig\Error\LoaderError::class, $partial);
+    });
+});
+
+it('renders a Block Type template from the current site’s template folder', function() {
+    Vizy::$plugin->getExtensions()->reset();
+    $site = Craft::$app->getSites()->getCurrentSite()->handle;
+
+    vizyRendererWithTemplates([$site . '/_vizy/blocks/localised.twig' => '<div class="site-block">{{ type.handle }}</div>'], function() {
+        $document = vizyRendererTemplateDocument('_vizy/blocks/localised');
+
+        expect((string)$document->render())->toContain('<div class="site-block">templateBoundary');
+    });
+});
+
+it('renders a Block Type template created after it was found missing in the same process', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    vizyRendererWithTemplates([], function(string $path) {
+        $template = '_vizy/blocks/late-' . StringHelper::randomString(8);
+        $document = vizyRendererTemplateDocument($template);
+
+        expect((string)$document->render())->toBe('<p>Before</p><p>After</p>');
+
+        \craft\helpers\FileHelper::writeToFile($path . '/' . $template . '.twig', '<div class="late-block"></div>');
+
+        expect((string)$document->render())->toBe('<p>Before</p><div class="late-block"></div><p>After</p>');
+    });
+});
+
 it('unwraps Hosted Vizy Block projections to the durable template owner', function() {
     $owner = new Entry(['title' => 'Durable owner']);
     $outerHost = new \verbb\vizy\elements\Block();
