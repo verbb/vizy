@@ -4,6 +4,9 @@ namespace verbb\vizy\document;
 use verbb\vizy\Vizy;
 use verbb\vizy\fields\VizyField;
 
+use craft\base\ElementInterface;
+use craft\base\FieldInterface;
+use craft\fields\Date;
 use craft\fields\Matrix;
 use craft\helpers\Json;
 
@@ -115,10 +118,7 @@ final class DocumentSerializer
                             continue;
                         }
 
-                        $serialized = $field->serializeValue(
-                            $blockElement->getFieldValue($field->handle),
-                            $blockElement,
-                        );
+                        $serialized = $this->_serializeSlotValue($field, $blockElement);
 
                         if (!$hasRawValue) {
                             $node['attrs']['fieldSlots'][$placementUid] = $serialized;
@@ -142,6 +142,24 @@ final class DocumentSerializer
         }
 
         return $out;
+    }
+
+    private function _serializeSlotValue(FieldInterface $field, ElementInterface $blockElement): mixed
+    {
+        $value = $blockElement->getFieldValue($field->handle);
+
+        // Craft only keeps a Date field's time zone in its database form, so a Date field that
+        // shows its time zone stores `{date, tz}`. Other Date fields, and dates without a named
+        // zone, keep their ISO-8601 string. Both forms read back through Date::normalizeValue().
+        if ($field instanceof Date && $field->showTimeZone) {
+            $serialized = $field->serializeValueForDb($value, $blockElement);
+
+            if (isset($serialized['tz'])) {
+                return $serialized;
+            }
+        }
+
+        return $field->serializeValue($value, $blockElement);
     }
 
     private function _shapeSerializedNode(array $node): array

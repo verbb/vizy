@@ -10,6 +10,7 @@
 - Fixed a low-severity content authorization vulnerability.
 - Fixed JSON fields inside blocks changing a value that’s a JSON string, such as "1.10" saving as 1.1, or failing to save it with “must be valid JSON”. JSON text written to a JSON field in a block over PHP, MCP or Feed Me is now stored as written rather than decoded a second time.
 - Fixed text such as `:smile:` or `Size:m:Blue` in Plain Text fields inside blocks being turned into emoji when saved. Block field values now store this text with its colons escaped, as Craft does.
+- Fixed Date fields with Show Time Zone inside blocks losing their time zone when saved, including when saved over MCP. These values are now stored in the block’s field values as a date and time zone, as Craft stores them.
 
 ## 4.1.1 - 2026-11-30
 

@@ -15,6 +15,7 @@ use craft\fields\Entries as EntriesField;
 use craft\fields\Json as JsonField;
 use craft\fields\Lightswitch;
 use craft\fields\PlainText;
+use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\mcp\McpOutputContext;
 use craft\mcp\schema\CustomFieldSchema;
@@ -24,6 +25,7 @@ use Mcp\Exception\ToolCallException;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\MatrixSupportFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
+use Tests\Support\WebControllerHarness;
 use verbb\vizy\Vizy;
 use verbb\vizy\elements\Block;
 use verbb\vizy\fields\VizyField;
@@ -305,6 +307,22 @@ function mcpValuesBlockValue(array $f, Entry $entry, string $key): mixed
     $document = $entry->getFieldValue($f['field']->handle);
 
     return $document->blockElement($document->blocks()[0])->getFieldValue($f['handles'][$key]);
+}
+
+/**
+ * Saves the Block's Show Time Zone date as the control panel posts 10:00 AM on 18 Nov 2026 in Asia/Tokyo.
+ */
+function mcpValuesSaveTokyoDate(array $f, array $fieldSlots = []): Entry
+{
+    $owner = Entry::find()->id($f['owner']->id)->siteId($f['owner']->siteId)->status(null)->one();
+    $owner->setFieldValue($f['field']->handle, mcpValuesDocument($f, [
+        ...$fieldSlots,
+        $f['slots']['starts'] => ['date' => '11/18/2026', 'locale' => 'en-US', 'time' => '10:00 AM', 'timezone' => 'Asia/Tokyo'],
+    ]));
+    expect(Craft::$app->getElements()->saveElement($owner))->toBeTrue(json_encode($owner->getErrors()));
+    Vizy::$plugin->getContentBaselines()->clear();
+
+    return Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)->one();
 }
 
 function mcpEntries(): \craft\mcp\elements\ElementAdapter
@@ -744,4 +762,118 @@ it('keeps emoji shortcodes in Plain Text fields in Blocks over MCP', function() 
     $saved = mcpUpdate($f, $f['admin'], mcpValuesDocument($f, [$f['slots']['label'] => $read]));
 
     expect(mcpValuesBlockValue($f, $saved, 'label'))->toBe($text);
+});
+
+it('reads Date fields that show their time zone in Blocks over MCP in that zone', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $owner = $f['owner'];
+    $owner->setFieldValue($f['field']->handle, mcpValuesDocument($f, [
+        $f['slots']['starts'] => ['date' => '11/18/2026', 'locale' => 'en-US', 'time' => '10:00 AM', 'timezone' => 'Asia/Tokyo'],
+    ]));
+    expect(Craft::$app->getElements()->saveElement($owner))->toBeTrue(json_encode($owner->getErrors()));
+    Vizy::$plugin->getContentBaselines()->clear();
+    $saved = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)->one();
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe(['date' => '2026-11-18 01:00:00', 'tz' => 'Asia/Tokyo'])
+        ->and(mcpRead($f, $f['admin'])['content'][0]['fields'][$f['handles']['starts']])->toBe('2026-11-18T10:00:00+09:00');
+
+    // A date written over MCP keeps its moment in time. Craft reads its UTC offset into the system
+    // time zone, as it does for an entry's own Date field.
+    $saved = mcpUpdate($f, $f['admin'], mcpValuesDocument($f, [$f['slots']['starts'] => '2026-11-20T09:30:00+09:00']));
+    $read = mcpRead($f, $f['admin'])['content'][0]['fields'][$f['handles']['starts']];
+
+    expect(mcpValuesBlockValue($f, $saved, 'starts')->getTimestamp())->toBe((new DateTime('2026-11-20T09:30:00+09:00'))->getTimestamp())
+        ->and((new DateTime($read))->getTimestamp())->toBe((new DateTime('2026-11-20T09:30:00+09:00'))->getTimestamp())
+        ->and(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toHaveKeys(['date', 'tz']);
+});
+
+it('keeps the time zone of Block dates sent back unchanged over MCP', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $tokyo = ['date' => '2026-11-18 01:00:00', 'tz' => 'Asia/Tokyo'];
+    mcpValuesSaveTokyoDate($f, [$f['slots']['label'] => 'Launch']);
+
+    // MCP reads the date as an ISO-8601 string, which can't name its zone.
+    $document = mcpWritable($f, mcpRead($f, $f['admin']));
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe($tokyo)
+        ->and(mcpValuesBlockValue($f, $saved, 'starts')->format('Y-m-d H:i e'))->toBe('2026-11-18 10:00 Asia/Tokyo');
+
+    $document['content'][0]['attrs']['fieldSlots'][$f['slots']['label']] = 'Launch party';
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe($tokyo)
+        ->and(mcpValuesBlockValue($f, $saved, 'label'))->toBe('Launch party');
+
+    // A different moment is saved as sent, in the system time zone as for an entry's own Date field.
+    $document['content'][0]['attrs']['fieldSlots'][$f['slots']['starts']] = '2026-11-20T09:30:00+09:00';
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe(['date' => '2026-11-20 00:30:00', 'tz' => 'UTC']);
+});
+
+it('lets a control panel save change the time zone of a Block date', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $entry = mcpValuesSaveTokyoDate($f);
+    Craft::$app->getUser()->setIdentity($f['admin']);
+
+    // The same moment in another zone.
+    $document = $entry->getFieldValue($f['field']->handle)->toArray();
+    $document['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($entry, $f['field']);
+    $document['content'][0]['attrs']['fieldSlots'][$f['slots']['starts']] = ['date' => '11/18/2026', 'locale' => 'en-US', 'time' => '1:00 AM', 'timezone' => 'Europe/London'];
+    WebControllerHarness::beginWebRequest(['fields' => [$f['field']->handle => Json::encode($document)]], ensureAdmin: false);
+
+    try {
+        $entry->setFieldValuesFromRequest('fields');
+        expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue(json_encode($entry->getErrors()));
+    } finally {
+        WebControllerHarness::endWebRequest();
+    }
+
+    Vizy::$plugin->getContentBaselines()->clear();
+    $saved = Entry::find()->id($entry->id)->siteId($entry->siteId)->status(null)->one();
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe(['date' => '2026-11-18 01:00:00', 'tz' => 'Europe/London']);
+});
+
+it('keeps emoji shortcodes in Plain Text fields in Blocks sent by handle over MCP', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $text = 'Use :smile: to react, Size:m:Blue';
+    $document = mcpValuesDocument($f, []);
+    unset($document['content'][0]['attrs']['fieldSlots']);
+    $document['content'][0]['fields'] = [$f['handles']['label'] => $text];
+
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpValuesBlockValue($f, $saved, 'label'))->toBe($text)
+        ->and(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['label']])->toBe('Use \\:smile\\: to react, Size\\:m\\:Blue');
+
+    // Sending back exactly what was read keeps the text.
+    $saved = mcpUpdate($f, $f['admin'], mcpRead($f, $f['admin']));
+
+    expect(mcpValuesBlockValue($f, $saved, 'label'))->toBe($text);
+});
+
+it('keeps the time zone of Block dates sent back by handle over MCP', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $tokyo = ['date' => '2026-11-18 01:00:00', 'tz' => 'Asia/Tokyo'];
+    mcpValuesSaveTokyoDate($f, [$f['slots']['label'] => 'Launch']);
+
+    // Sending back exactly what was read, with the date as an ISO-8601 string in `fields`.
+    $document = mcpRead($f, $f['admin']);
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe($tokyo)
+        ->and(mcpValuesBlockValue($f, $saved, 'starts')->format('Y-m-d H:i e'))->toBe('2026-11-18 10:00 Asia/Tokyo');
+
+    $document['content'][0]['fields'][$f['handles']['label']] = 'Launch party';
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe($tokyo)
+        ->and(mcpValuesBlockValue($f, $saved, 'label'))->toBe('Launch party');
 });

@@ -142,7 +142,7 @@ final class BlockFieldEditability
                 $slots[$uid] = self::_filterHosted($slots[$uid], $storedSlots[$uid] ?? null, $element, $hostedField);
             } elseif (array_key_exists($uid, $slots) && (!array_key_exists($uid, $storedSlots) || $slots[$uid] !== $storedSlots[$uid])) {
                 // Untouched fields post their stored value back, which is already in its stored form.
-                $slots[$uid] = FieldSlotValues::forRequest($hostedField, $slots[$uid], $element);
+                $slots[$uid] = FieldSlotValues::forRequest($hostedField, $slots[$uid], $storedSlots[$uid] ?? null, $element);
             }
         }
 

@@ -14,6 +14,8 @@ use craft\fields\PlainText;
 use craft\fields\Table;
 use craft\helpers\Json;
 
+use DateTimeInterface;
+
 /**
  * Prepares Block fieldSlots values before Element::setFieldValue.
  *
@@ -68,9 +70,17 @@ final class FieldSlotValues
      * form, so typed text would have its emoji shortcodes, such as `:smile:`, turned into emoji.
      * Plain Text takes Craft's stored form of the submitted text instead, with its shortcodes
      * escaped, as the same field on an entry would. Already escaped text is left as it is.
+     *
+     * A Date field that shows its time zone stores `{date, tz}`, but MCP reads and sends it as an
+     * ISO-8601 string, which can't name a zone. A string for the same moment as the stored value
+     * keeps the stored value, so sending a Block back over MCP doesn't reset its zone.
      */
-    public static function forRequest(FieldInterface $field, mixed $raw, ?ElementInterface $element = null): mixed
+    public static function forRequest(FieldInterface $field, mixed $raw, mixed $storedRaw = null, ?ElementInterface $element = null): mixed
     {
+        if ($field instanceof Date) {
+            return self::_isSameZonedDate($field, $raw, $storedRaw, $element) ? $storedRaw : $raw;
+        }
+
         if (!$field instanceof PlainText || !is_string($raw)) {
             return $raw;
         }
@@ -110,6 +120,20 @@ final class FieldSlotValues
         }
 
         return $value;
+    }
+
+    private static function _isSameZonedDate(Date $field, mixed $raw, mixed $storedRaw, ?ElementInterface $element): bool
+    {
+        if (!$field->showTimeZone || !is_string($raw) || !is_array($storedRaw) || !isset($storedRaw['tz'])) {
+            return false;
+        }
+
+        $submitted = $field->normalizeValue($raw, $element);
+        $stored = $field->normalizeValue($storedRaw, $element);
+
+        return $submitted instanceof DateTimeInterface
+            && $stored instanceof DateTimeInterface
+            && $submitted->getTimestamp() === $stored->getTimestamp();
     }
 
     /**

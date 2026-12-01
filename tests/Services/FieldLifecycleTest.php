@@ -174,6 +174,63 @@ it('overlays current pure values by placement UID while preserving absence null 
         ->and($slots[3][$placementUid])->toBe('');
 });
 
+it('keeps the time zone of Date fields that show it in Blocks', function() {
+    $suffix = StringHelper::randomString(6);
+    $zoned = new Date(['name' => 'Zoned', 'handle' => 'zoned' . $suffix, 'showDate' => true, 'showTime' => true, 'showTimeZone' => true]);
+    $plain = new Date(['name' => 'Plain date', 'handle' => 'plainDate' . $suffix, 'showDate' => true, 'showTime' => true]);
+    expect(Craft::$app->getFields()->saveField($zoned))->toBeTrue()
+        ->and(Craft::$app->getFields()->saveField($plain))->toBeTrue();
+    CustomFieldBehavior::$fieldHandles[$zoned->handle] = true;
+    CustomFieldBehavior::$fieldHandles[$plain->handle] = true;
+
+    $layout = new FieldLayout(['uid' => StringHelper::UUID(), 'type' => Block::class]);
+    $layout->setTabs([new FieldLayoutTab([
+        'layout' => $layout,
+        'name' => 'Content',
+        'elements' => [
+            ['type' => CustomField::class, 'fieldUid' => $zoned->uid],
+            ['type' => CustomField::class, 'fieldUid' => $plain->uid],
+        ],
+    ])]);
+    $type = new BlockType(['uid' => StringHelper::UUID(), 'name' => 'Event', 'handle' => 'event' . $suffix]);
+    $type->setFieldLayout($layout);
+    expect(Vizy::$plugin->getBlockTypes()->saveBlockType($type))->toBeTrue();
+    $type = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($type->uid);
+    [$zonedUid, $plainUid] = array_map(static fn($placement) => $placement->uid, $type->getFieldLayout()->getCustomFieldElements());
+
+    $field = new VizyField(['name' => 'Body', 'handle' => 'body' . $suffix]);
+    $owner = new Entry(['title' => 'Event owner']);
+    $parse = static fn(array $slotSets) => (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => array_map(static fn(array $slots, int $index) => [
+            'type' => 'vizyBlock',
+            'attrs' => ['blockUid' => "event-{$index}", 'blockTypeUid' => $type->uid, 'enabled' => true, 'fieldSlots' => $slots],
+        ], $slotSets, array_keys($slotSets)),
+    ], $owner, $field);
+    $value = static fn(VizyDocument $document, int $index, Date $date): string => $document
+        ->blockElement($document->blocks()[$index])
+        ->getFieldValue($date->handle)
+        ->format('Y-m-d H:i e');
+
+    // The first Block is posted from the control panel. The second holds the ISO-8601 strings Block Date fields stored before.
+    $posted = ['date' => '11/18/2026', 'locale' => 'en-US', 'time' => '10:00 AM', 'timezone' => 'Asia/Tokyo'];
+    $iso = '2026-11-18T10:00:00+09:00';
+    $document = $parse([[$zonedUid => $posted, $plainUid => $posted], [$zonedUid => $iso, $plainUid => $iso]]);
+    $serialized = json_decode(Vizy::$plugin->getDocuments()->serializeValue($document), true);
+    $slots = array_column(array_column($serialized['content'], 'attrs'), 'fieldSlots');
+    $saved = $parse($slots);
+
+    expect($slots[0][$zonedUid])->toBe(['date' => '2026-11-18 01:00:00', 'tz' => 'Asia/Tokyo'])
+        ->and($slots[0][$plainUid])->toBe('2026-11-18T01:00:00+00:00')
+        ->and($value($saved, 0, $zoned))->toBe('2026-11-18 10:00 Asia/Tokyo')
+        ->and($value($saved, 0, $plain))->toBe('2026-11-18 01:00 UTC')
+        ->and($value($document, 1, $zoned))->toBe('2026-11-18 01:00 UTC')
+        ->and($value($saved, 1, $zoned))->toBe('2026-11-18 01:00 UTC')
+        ->and($slots[1][$plainUid])->toBe('2026-11-18T01:00:00+00:00')
+        ->and($value($saved, 1, $plain))->toBe('2026-11-18 01:00 UTC');
+});
+
 it('writes safe defaults only for applicable missing placements at save serialization', function() {
     $suffix = StringHelper::randomString(6);
     $lightswitch = new Lightswitch([
