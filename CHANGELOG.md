@@ -60,6 +60,7 @@
 - Fixed a Vizy 4 Editor Config file in `config/vizy/` with an unknown icon or an unavailable extension loading with its icons, insertion settings and extensions reset and no warning. Only the invalid icon or extension is now left out, and a warning names the file and the problem.
 - Fixed `craft up` and `project-config/apply` failing with a duplicate entry error when a deploy moved a Block Type handle from one Block Type to another, or swapped two Block Types’ handles. The update makes the Block Type handle index non-unique. Handles are still checked for uniqueness when Block Types are saved and deployed.
 - Fixed the Block Type preview image picker offering images whose names have spaces or other characters, which showed a broken thumbnail and were cleared, along with any previous image, when the Block Type was saved. These images are no longer offered, a name that can’t be used shows a validation error, and images with upper-case extensions such as `.PNG` are now offered.
+- Fixed the control panel using CPU continuously, and logging a ResizeObserver error every frame, after opening a slideout or Live Preview on a page with a Vizy field.
 
 ## 4.1.1 - 2026-11-30
 

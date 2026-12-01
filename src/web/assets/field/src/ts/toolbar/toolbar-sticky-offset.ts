@@ -114,27 +114,27 @@ function querySlideoutScrollports(root: ParentNode = document): HTMLElement[] {
         .filter((node): node is HTMLElement => node instanceof HTMLElement);
 }
 
+/** Craft keeps closed slideouts and the closed Live Preview pane in the DOM, hidden. */
+function isRendered(el: HTMLElement): boolean {
+    return el.getClientRects().length > 0;
+}
+
 /**
  * Install once per CP page. Hooks Preview / LivePreview / Slideout when Garnish
  * is ready; watches `document.body` for LP / slideout shells so late asset boot
  * still syncs.
  */
 export function installToolbarStickyOffsetBridge(): () => void {
-    const tracked = new Set<HTMLElement>();
+    const pinned = new Set<HTMLElement>();
+    const observed = new Set<HTMLElement>();
     let resizeObserver: ResizeObserver | null = null;
     let mo: MutationObserver | null = null;
     let hooked = false;
     let hookAttempts = 0;
 
-    const clearTracked = (): void => {
-        for (const host of tracked) {
-            applyToolbarStickyTop(host, null);
-        }
-        tracked.clear();
-        resizeObserver?.disconnect();
-        resizeObserver = null;
-    };
-
+    // One observer for the page, and each element is observed once. A new observation
+    // always fires on the next frame, so re-observing from inside the callback would
+    // keep the observer firing every frame.
     const ensureObserver = (): ResizeObserver | null => {
         if (typeof ResizeObserver === 'undefined') return null;
         resizeObserver ??= new ResizeObserver(() => {
@@ -143,35 +143,57 @@ export function installToolbarStickyOffsetBridge(): () => void {
         return resizeObserver;
     };
 
-    const track = (host: HTMLElement, px: number): void => {
-        tracked.add(host);
-        applyToolbarStickyTop(host, px);
-        ensureObserver()?.observe(host);
-    };
-
-    const syncLivePreview = (): void => {
-        const content = document.querySelector(LP_CONTENT_SELECTOR);
-        if (!(content instanceof HTMLElement)) return;
-        track(content, measureLivePreviewStickyTopPx());
-        const header = document.querySelector(LP_HEADER_SELECTOR);
-        if (header instanceof HTMLElement) ensureObserver()?.observe(header);
-    };
-
-    const syncSlideouts = (): void => {
-        if (!hasSlideoutScrollport()) return;
-        for (const port of querySlideoutScrollports()) {
-            // Per-port: padded `.so-body` needs -padding; sidebar `.so-content` is 0.
-            track(port, measureSlideoutScrollportStickyTopPx(port));
-        }
-        const header = document.querySelector(SLIDEOUT_HEADER_SELECTOR);
-        if (header instanceof HTMLElement) ensureObserver()?.observe(header);
-    };
-
     const syncAll = (): void => {
-        // Drop stale inline pins, then re-apply for whatever shells are open.
-        clearTracked();
-        syncLivePreview();
-        syncSlideouts();
+        const pins = new Map<HTMLElement, number>();
+        const targets = new Set<HTMLElement>();
+
+        const content = document.querySelector(LP_CONTENT_SELECTOR);
+        if (content instanceof HTMLElement) {
+            targets.add(content);
+            const header = document.querySelector(LP_HEADER_SELECTOR);
+            if (header instanceof HTMLElement) targets.add(header);
+            if (isRendered(content)) pins.set(content, measureLivePreviewStickyTopPx());
+        }
+
+        if (hasSlideoutScrollport()) {
+            for (const port of querySlideoutScrollports()) {
+                targets.add(port);
+                // Per-port: padded `.so-body` needs -padding; sidebar `.so-content` is 0.
+                if (isRendered(port)) pins.set(port, measureSlideoutScrollportStickyTopPx(port));
+            }
+            const header = document.querySelector(SLIDEOUT_HEADER_SELECTOR);
+            if (header instanceof HTMLElement) targets.add(header);
+        }
+
+        // Drop pins from shells that closed or left the DOM.
+        for (const host of pinned) {
+            if (pins.has(host)) continue;
+            applyToolbarStickyTop(host, null);
+            pinned.delete(host);
+        }
+
+        // Only write changed pins, so a sync with nothing to do causes no style change.
+        for (const [host, px] of pins) {
+            pinned.add(host);
+            if (host.style.getPropertyValue(TOOLBAR_STICKY_TOP_VAR) !== `${Math.round(px)}px`) {
+                applyToolbarStickyTop(host, px);
+            }
+        }
+
+        // Hidden shells stay observed, so reopening one resizes it and syncs its pin.
+        if (targets.size === 0 && observed.size === 0) return;
+        const observer = ensureObserver();
+        if (!observer) return;
+        for (const el of observed) {
+            if (targets.has(el)) continue;
+            observer.unobserve(el);
+            observed.delete(el);
+        }
+        for (const el of targets) {
+            if (observed.has(el)) continue;
+            observer.observe(el);
+            observed.add(el);
+        }
     };
 
     const onOpen = (): void => {
@@ -225,6 +247,12 @@ export function installToolbarStickyOffsetBridge(): () => void {
     return () => {
         mo?.disconnect();
         mo = null;
-        clearTracked();
+        for (const host of pinned) {
+            applyToolbarStickyTop(host, null);
+        }
+        pinned.clear();
+        observed.clear();
+        resizeObserver?.disconnect();
+        resizeObserver = null;
     };
 }
