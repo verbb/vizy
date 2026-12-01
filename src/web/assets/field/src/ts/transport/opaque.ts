@@ -4,6 +4,7 @@ import { Plugin, PluginKey, type SelectionBookmark } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
 import { regenerateAuthoredUids, type IdentitySchema } from '../identity';
 import { MatrixCopyError } from '../matrix-copy';
+import { carryLegacyAttrs, stripLegacyCarriers } from '../semantic/legacy-attrs';
 import { sanitizeSemanticNodes } from '../semantic/sanitize';
 import type { CanonicalNode } from '../types';
 
@@ -195,6 +196,8 @@ export function adaptCanonicalForEditor(
     };
     const output = walk(input);
     if (isRequest(output)) throw new TransportIntegrityError('noSafePlaceholderPlacement', '$');
+    // Placeholders keep their raw node in attrs, and their types don't declare legacy attributes.
+    carryLegacyAttrs(output, schema);
     if (!accepts(schema, output)) throw new TransportIntegrityError('transportSchemaMismatch', '$');
     return output;
 }
@@ -525,7 +528,8 @@ export const OpaqueClipboard = Extension.create<{
                             if (privateSliceContent(parsed).containsOpaque) {
                                 throw new TransportIntegrityError('opaqueClipboardUnsupported', '$clipboard');
                             }
-                            const validated = validateOpaqueSlice(parsed);
+                            // Only loading stored content may carry legacy attributes.
+                            const validated = stripLegacyCarriers(validateOpaqueSlice(parsed));
                             assertInsertableBlockTypes(validated, insertableBlockTypes);
                             json = regenerateAuthoredUids(validated, undefined, schemaIdentity);
                         } catch (error) {

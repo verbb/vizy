@@ -14,6 +14,7 @@ import { createRootTypingSurfaceExtension } from './typing-surface';
 import { createPasteNormalizer } from './paste-normalizer';
 import { VizySelectionBoundaries } from './selection-boundaries';
 import { preserveFieldValuesOnHistory } from './reconcile-document';
+import { LegacyAttributes, LegacyMarkAttributes, stripLegacyCarriers } from './semantic/legacy-attrs';
 import { Gapcursor } from '@tiptap/extensions/gap-cursor';
 import { UndoRedo } from '@tiptap/extensions/undo-redo';
 import TextAlign from '@tiptap/extension-text-align';
@@ -26,7 +27,8 @@ import {
 import type { CanonicalNode, EditorManifest } from './types';
 
 function regenerateSlice(slice: Slice, schemaIdentity: IdentitySchema): Slice {
-    const json = slice.toJSON() as unknown as { content?: CanonicalNode[]; openStart?: number; openEnd?: number };
+    // A copied slice keeps no legacy attributes. Only loading stored content may carry them.
+    const json = stripLegacyCarriers(slice.toJSON() as unknown as { content?: CanonicalNode[]; openStart?: number; openEnd?: number });
     const transformed = regenerateAuthoredUids(json, undefined, schemaIdentity);
     const schema = slice.content.firstChild?.type.schema;
     if (!schema) return slice;
@@ -111,6 +113,9 @@ export function createEditorExtensions(
         createPasteNormalizer(manifest),
         VizySelectionBoundaries,
         TextAlign.configure({ types: alignableTypes }),
+        // Keeps stored attributes the schema doesn't declare, such as Vizy 3 classes and image transforms.
+        LegacyAttributes,
+        LegacyMarkAttributes,
         UnsupportedNode,
         UnsupportedInlineNode,
         OpaqueClipboard.configure({

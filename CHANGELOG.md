@@ -36,6 +36,7 @@
 - Fixed `vizy/content/fix-vizy-block-field-uids` not finding Blocks in content upgraded from Vizy 3, so it couldn’t repair values keyed by an old field UID. The command now reports values it skips, and never overwrites a value the Block already has.
 - Fixed Vizy 3 editor configs with a “formatting” button but no “formatting” options losing the Formatting dropdown after the upgrade. The dropdown now shows Vizy 3’s default options, in the button’s position in the toolbar.
 - Fixed Vizy 3 templates that render each node with `node.renderHtml()` from `all()` or `query()` showing nothing for those nodes, or failing in devMode.
+- Fixed editing content upgraded from Vizy 3 removing image transforms, classes and data attributes added by Vizy 3 custom formatting, and table column widths, which changed how the content looked on the front end.
 
 ## 4.1.1 - 2026-11-30
 
