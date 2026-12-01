@@ -9,6 +9,7 @@
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))
 - Fixed a low-severity content authorization vulnerability.
 - Fixed JSON fields inside blocks changing a value that’s a JSON string, such as "1.10" saving as 1.1, or failing to save it with “must be valid JSON”. JSON text written to a JSON field in a block over PHP, MCP or Feed Me is now stored as written rather than decoded a second time.
+- Fixed text such as `:smile:` or `Size:m:Blue` in Plain Text fields inside blocks being turned into emoji when saved. Block field values now store this text with its colons escaped, as Craft does.
 
 ## 4.1.1 - 2026-11-30
 

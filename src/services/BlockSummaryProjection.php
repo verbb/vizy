@@ -11,6 +11,7 @@ use verbb\vizy\models\BlockType;
 use craft\fieldlayoutelements\CustomField;
 use craft\fields\Assets;
 use craft\fields\PlainText;
+use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 
 /**
@@ -53,6 +54,7 @@ final class BlockSummaryProjection
                 if (!$element instanceof CustomField) {
                     continue;
                 }
+
                 $placementUid = (string)$element->uid;
                 $field = $element->getField();
 
@@ -62,6 +64,7 @@ final class BlockSummaryProjection
                 // bounds its text and refuses to descend into nested Blocks.
                 if ($field instanceof PlainText || $field instanceof VizyField) {
                     $title[] = $placementUid;
+
                     continue;
                 }
 
@@ -98,12 +101,13 @@ final class BlockSummaryProjection
         $fallback = $type->name !== '' ? $type->name : $type->handle;
 
         foreach ($this->_candidatePlacements($explicitPlacementUid, $inference->titleCandidates) as $placementUid) {
-            $text = $this->_textFromSlot($fieldSlots, $placementUid);
+            $text = $this->_textFromSlot($fieldSlots, $placementUid, $inference);
 
             if ($text !== null && $text !== '') {
                 return BlockSummaryTexts::boundTitle($text, $fallback);
             }
         }
+
         return BlockSummaryTexts::boundTitle(null, $fallback);
     }
 
@@ -113,12 +117,13 @@ final class BlockSummaryProjection
         BlockSummaryInference $inference,
     ): ?string {
         foreach ($this->_candidatePlacements($explicitPlacementUid, $inference->subtitleCandidates) as $placementUid) {
-            $text = $this->_textFromSlot($fieldSlots, $placementUid);
+            $text = $this->_textFromSlot($fieldSlots, $placementUid, $inference);
 
             if ($text !== null && $text !== '') {
                 return BlockSummaryTexts::boundSubtitle($text);
             }
         }
+
         return null;
     }
 
@@ -135,7 +140,9 @@ final class BlockSummaryProjection
             if ($reference === null) {
                 continue;
             }
+
             $meta = $assetMetadata[(string)$reference] ?? null;
+
             return new BlockSummaryMedia(
                 kind: 'asset',
                 reference: $reference,
@@ -143,6 +150,7 @@ final class BlockSummaryProjection
                 thumbnailUrl: $meta['thumbnailUrl'] ?? null,
             );
         }
+
         return null;
     }
 
@@ -157,6 +165,7 @@ final class BlockSummaryProjection
                 return true;
             }
         }
+
         return false;
     }
 
@@ -177,12 +186,22 @@ final class BlockSummaryProjection
         ])));
     }
 
-    private function _textFromSlot(array $fieldSlots, string $placementUid): ?string
+    private function _textFromSlot(array $fieldSlots, string $placementUid, BlockSummaryInference $inference): ?string
     {
         if (!array_key_exists($placementUid, $fieldSlots)) {
             return null;
         }
-        return $this->_plainTextFromRaw($fieldSlots[$placementUid]);
+
+        $raw = $fieldSlots[$placementUid];
+
+        // Plain Text stores Craft's escaped form of emoji shortcodes, such as `\:smile\:`, and
+        // unescapes it on load. The inferred text placements are Plain Text and Hosted Vizy
+        // fields, and only Plain Text stores a string, so only those strings are unescaped.
+        if (is_string($raw) && in_array($placementUid, [...$inference->titleCandidates, ...$inference->subtitleCandidates], true)) {
+            return StringHelper::unescapeShortcodes($raw);
+        }
+
+        return $this->_plainTextFromRaw($raw);
     }
 
     private function _assetReferenceFromSlot(array $fieldSlots, string $placementUid): int|string|null
@@ -190,6 +209,7 @@ final class BlockSummaryProjection
         if (!array_key_exists($placementUid, $fieldSlots)) {
             return null;
         }
+
         $raw = $fieldSlots[$placementUid];
 
         if (is_int($raw)) {
@@ -203,12 +223,15 @@ final class BlockSummaryProjection
         if (!is_array($raw)) {
             return null;
         }
+
         $ids = array_values(array_filter($raw, static fn(mixed $item) => is_int($item) || (is_string($item) && ctype_digit($item))));
 
         if (count($ids) !== 1) {
             return null;
         }
+
         $id = $ids[0];
+
         return is_int($id) ? $id : (int)$id;
     }
 
@@ -225,6 +248,7 @@ final class BlockSummaryProjection
         if (($raw['type'] ?? null) === 'doc' || isset($raw['content'])) {
             return Vizy::$plugin->getContentText()->project($raw, self::DOCUMENT_TEXT_LIMIT);
         }
+
         return null;
     }
 }

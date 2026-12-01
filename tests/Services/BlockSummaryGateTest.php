@@ -126,6 +126,25 @@ it('falls back to Block Type name and infers the first textual placement', funct
     expect($summary->subtitle)->toBeNull();
 });
 
+it('shows emoji shortcodes in Plain Text titles as the author typed them', function() {
+    $fixture = blockSummaryFixture();
+    // Plain Text slots hold Craft's stored form, which escapes shortcodes such as `:smile:`.
+    $document = VizyDocument::fromCanonicalData([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => 2],
+        'content' => [
+            blockNode('block-a', $fixture['type'], [
+                $fixture['titlePlacementUid'] => 'Use \\:smile\\: to react',
+                $fixture['subtitlePlacementUid'] => 'Size\\:m\\:Blue',
+            ]),
+        ],
+    ]);
+
+    $summary = Vizy::$plugin->getBlockSummaries()->getSummary($document->blocks()[0]);
+    expect($summary->title)->toBe('Use :smile: to react');
+    expect($summary->subtitle)->toBe('Size:m:Blue');
+});
+
 it('infers Hosted Vizy in FieldLayout order and projects only its direct rich text', function() {
     $nested = new VizyField([
         'name' => 'Nested body',

@@ -377,6 +377,40 @@ it('checks locked fields on Blocks inside a Vizy field hosted in a Block', funct
         ->and($nestedSlots[$p['free']])->toBe('Inner free changed');
 });
 
+it('keeps emoji shortcodes typed into Plain Text fields in Blocks', function() {
+    $f = editabilityFixture();
+    $placement = collect($f['type']->getFieldLayout()->getCustomFieldElements())->first(fn($placement) => $placement->uid === $f['placements']['free']);
+    $handle = $placement->getField()->handle;
+    $text = 'Use :smile: to react, Size:m:Blue';
+    $value = function(Entry $entry) use ($f, $handle): mixed {
+        $document = $entry->getFieldValue($f['field']->handle);
+
+        return $document->blockElement($document->blocks()[0])->getFieldValue($handle);
+    };
+    $post = fn(string $slot) => editabilityPost($f, $f['admin'], function(array $document) use ($f, $slot) {
+        $document['content'][0]['attrs']['fieldSlots'][$f['placements']['free']] = $slot;
+
+        return $document;
+    });
+
+    // The editor posts the text as typed, which Craft stores with its shortcodes escaped.
+    $saved = $post($text);
+
+    expect($value($saved))->toBe($text)
+        ->and(editabilitySlots($f, $saved)[$f['placements']['free']])->toBe('Use \\:smile\\: to react, Size\\:m\\:Blue');
+
+    // A field left untouched posts its stored value back, which keeps its escapes as they are.
+    $saved = editabilityPost($f, $f['admin'], fn(array $document) => $document);
+
+    expect($value($saved))->toBe($text)
+        ->and(editabilitySlots($f, $saved)[$f['placements']['free']])->toBe('Use \\:smile\\: to react, Size\\:m\\:Blue');
+
+    // Editing it posts the text as shown.
+    $saved = $post($text . ' now');
+
+    expect($value($saved))->toBe($text . ' now');
+});
+
 function editabilityMatrixFixture(bool $lockRowField): array
 {
     $admin = AssetSpikeFixture::ensureAdminUser();

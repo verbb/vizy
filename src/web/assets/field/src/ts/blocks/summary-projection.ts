@@ -13,10 +13,22 @@ function boundText(value: string | null | undefined, max: number): string | null
     return trimmed.length <= max ? trimmed : `${trimmed.slice(0, max - 1)}…`;
 }
 
-function textFromSlot(slots: FieldSlots, placementUid: string): string | null {
+/**
+ * Plain Text stores Craft's escaped form of emoji shortcodes, such as `\:smile\:`, and
+ * unescapes it on load (`StringHelper::unescapeShortcodes()`).
+ */
+function unescapeShortcodes(value: string): string {
+    return value.replace(/\\:([a-z0-9_+-]+)\\:/g, ':$1:');
+}
+
+function textFromSlot(slots: FieldSlots, placementUid: string, textPlacementUids: string[]): string | null {
     const raw = slots[placementUid];
     if (raw == null) return null;
-    if (typeof raw === 'string') return raw;
+    if (typeof raw === 'string') {
+        // The inferred text placements are Plain Text and Hosted Vizy fields, and only Plain
+        // Text stores a string, so only those strings are unescaped.
+        return textPlacementUids.includes(placementUid) ? unescapeShortcodes(raw) : raw;
+    }
     if (typeof raw === 'number' || typeof raw === 'boolean') return String(raw);
     if (!Array.isArray(raw) && typeof raw === 'object') {
         return textFromRichDocument(raw, 0);
@@ -59,10 +71,11 @@ function pickText(
     candidates: readonly string[],
     fallback: string,
     max: number,
+    textPlacementUids: string[],
 ): string {
     const order = explicit ? [explicit, ...candidates.filter((uid) => uid !== explicit)] : [...candidates];
     for (const uid of order) {
-        const text = boundText(textFromSlot(slots, uid), max);
+        const text = boundText(textFromSlot(slots, uid, textPlacementUids), max);
         if (text) return text;
     }
     return boundText(fallback, max) ?? fallback;
@@ -88,6 +101,7 @@ export function projectBlockSummary(input: {
         subtitlePlacementUids: [],
         mediaPlacementUids: [],
     };
+    const textPlacementUids = [...inference.titlePlacementUids, ...inference.subtitlePlacementUids];
     const title = resolved
         ? pickText(
             input.fieldSlots,
@@ -95,6 +109,7 @@ export function projectBlockSummary(input: {
             inference.titlePlacementUids,
             fallbackTitle,
             TITLE_MAX,
+            textPlacementUids,
         )
         : MISSING_TYPE;
     const subtitle = resolved
@@ -105,6 +120,7 @@ export function projectBlockSummary(input: {
                 inference.subtitlePlacementUids,
                 '',
                 SUBTITLE_MAX,
+                textPlacementUids,
             ) || null,
             SUBTITLE_MAX,
         )

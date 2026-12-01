@@ -27,7 +27,7 @@ use UnexpectedValueException;
  * Craft only sets the fields of a submitted element, or of its nested entries, that the current
  * user can see and edit. Block fields arrive inside the Vizy field's value, so they get the same
  * rule here: a field the user can't see or edit keeps its stored value, and is left at its default
- * on a new Block.
+ * on a new Block. Values the user changed are also shaped as Craft's request path would read them.
  */
 final class BlockFieldEditability
 {
@@ -140,6 +140,9 @@ final class BlockFieldEditability
                 // Without conditions here, the Block only needs to own the hosted content.
                 $element ??= self::_element($block, $layout, $placements, $working, null, $owner, $field);
                 $slots[$uid] = self::_filterHosted($slots[$uid], $storedSlots[$uid] ?? null, $element, $hostedField);
+            } elseif (array_key_exists($uid, $slots) && (!array_key_exists($uid, $storedSlots) || $slots[$uid] !== $storedSlots[$uid])) {
+                // Untouched fields post their stored value back, which is already in its stored form.
+                $slots[$uid] = FieldSlotValues::forRequest($hostedField, $slots[$uid], $element);
             }
         }
 

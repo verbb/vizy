@@ -35,6 +35,38 @@ describe('block summary projection', () => {
         expect(summary.resolved).toBe(true);
     });
 
+    it('shows escaped emoji shortcodes in Plain Text slots as the author typed them', () => {
+        const type: BlockTypeManifest = {
+            uid: 'type-a',
+            name: 'Hero',
+            handle: 'hero',
+            summaryInference: {
+                titlePlacementUids: ['placement-title'],
+                subtitlePlacementUids: ['placement-sub'],
+                mediaPlacementUids: [],
+            },
+        };
+        const project = (explicitTitlePlacementUid?: string) => projectBlockSummary({
+            blockUid: 'block-a',
+            blockTypeUid: 'type-a',
+            enabled: true,
+            fieldSlots: {
+                'placement-title': 'Use \\:smile\\: to react',
+                'placement-sub': 'Size\\:m\\:Blue',
+                'placement-other': 'Keep\\:m\\:this',
+            },
+            type,
+            inference: type.summaryInference,
+            revision: 1,
+            explicitTitlePlacementUid,
+        });
+
+        expect(project().title).toBe('Use :smile: to react');
+        expect(project().subtitle).toBe('Size:m:Blue');
+        // Only Plain Text placements, which are the inferred text candidates, hold Craft's escaped form.
+        expect(project('placement-other').title).toBe('Keep\\:m\\:this');
+    });
+
     it('returns safe title for unresolved block types', () => {
         const summary = projectBlockSummary({
             blockUid: 'block-a',

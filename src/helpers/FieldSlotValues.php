@@ -10,6 +10,7 @@ use craft\fields\Checkboxes;
 use craft\fields\Date;
 use craft\fields\Link;
 use craft\fields\MultiSelect;
+use craft\fields\PlainText;
 use craft\fields\Table;
 use craft\helpers\Json;
 
@@ -58,6 +59,25 @@ final class FieldSlotValues
         }
 
         return $raw;
+    }
+
+    /**
+     * Shape a submitted fieldSlots value that differs from the stored one.
+     *
+     * Block fields are set with Element::setFieldValue, which reads values in their stored
+     * form, so typed text would have its emoji shortcodes, such as `:smile:`, turned into emoji.
+     * Plain Text takes Craft's stored form of the submitted text instead, with its shortcodes
+     * escaped, as the same field on an entry would. Already escaped text is left as it is.
+     */
+    public static function forRequest(FieldInterface $field, mixed $raw, ?ElementInterface $element = null): mixed
+    {
+        if (!$field instanceof PlainText || !is_string($raw)) {
+            return $raw;
+        }
+
+        $value = $field->normalizeValueFromRequest($raw, $element);
+
+        return $value === null ? $raw : $field->serializeValue($value, $element);
     }
 
     /**

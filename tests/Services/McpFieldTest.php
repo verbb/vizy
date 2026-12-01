@@ -728,3 +728,20 @@ it('saves JSON field values in Blocks over MCP as they were sent', function() {
             ->and(mcpRead($f, $f['admin'])['content'][0]['fields'][$f['handles']['json']] ?? null)->toBe($value);
     }
 });
+
+it('keeps emoji shortcodes in Plain Text fields in Blocks over MCP', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+    $text = 'Use :smile: to react, Size:m:Blue';
+
+    $saved = mcpUpdate($f, $f['admin'], mcpValuesDocument($f, [$f['slots']['label'] => $text]));
+
+    expect(mcpValuesBlockValue($f, $saved, 'label'))->toBe($text)
+        ->and(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['label']])->toBe('Use \\:smile\\: to react, Size\\:m\\:Blue');
+
+    // Sending back what was read keeps the text, as Craft reads Plain Text in its stored form.
+    $read = mcpRead($f, $f['admin'])['content'][0]['fields'][$f['handles']['label']];
+    $saved = mcpUpdate($f, $f['admin'], mcpValuesDocument($f, [$f['slots']['label'] => $read]));
+
+    expect(mcpValuesBlockValue($f, $saved, 'label'))->toBe($text);
+});
