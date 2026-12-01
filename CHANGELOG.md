@@ -44,6 +44,7 @@
 - Fixed footnotes that start with a quote, list, heading or code block becoming uneditable and rendering invalid HTML once saved. Content already affected becomes editable again.
 - Fixed CKEditor and Redactor conversions and Feed Me imports turning lists into uneditable content when a list item started with a heading, code block, quote or nested list.
 - Fixed headings at a level removed from a field’s Editor Config showing at a different level in the control panel, and edits to them failing to save.
+- Fixed links to entries, assets and categories in CKEditor and Redactor content breaking when converting the field to Vizy or importing its HTML, such as with Feed Me. Links to other elements, such as Commerce products, are now kept as written so later support for them applies to imported content. GraphQL and MCP raw link attributes now show these reference tags as written.
 
 ## 4.1.1 - 2026-11-30
 

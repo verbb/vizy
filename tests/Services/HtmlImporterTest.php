@@ -357,3 +357,41 @@ it('preserves a code language while reporting unrelated classes', function() {
         ->and($node['attrs'])->toBe(['language' => 'php'])
         ->and($node['content'][0]['text'])->toBe('echo true;');
 });
+
+it('keeps CKEditor and Redactor reference tag links resolvable', function() {
+    $field = VizyFixtureFactory::vizyField();
+    $target = VizyFixtureFactory::entry('Reference target');
+    $entryRef = "{entry:{$target->id}@{$target->siteId}:url||https://example.com/old-about}";
+    $missingRef = '{asset:999999999:url||https://example.com/file.pdf}';
+    $html = '<p><a href="' . $entryRef . '">About</a> <a href="' . $entryRef . '#team">Team</a> <a href="' . $missingRef . '">File</a></p>';
+
+    $result = Vizy::$plugin->getHtmlImporter()->convert($html, $field, new HtmlImportOptions(strict: true));
+    $links = array_values(array_filter(array_map(
+        static fn(array $node): ?array => $node['marks'][0]['attrs'] ?? null,
+        $result->document()->content()->nodes()[0]['content'],
+    )));
+    $rendered = (string)$result->document()->render();
+
+    expect($result->diagnostics())->toBe([])
+        ->and(array_column($links, 'type'))->toBe(['url', 'url', 'url'])
+        ->and(array_column($links, 'value'))->toBe([$entryRef, $entryRef . '#team', $missingRef])
+        ->and($rendered)->toContain(
+            'href="' . $target->getUrl() . '"',
+            'href="' . $target->getUrl() . '#team"',
+            'href="https://example.com/file.pdf"',
+        )
+        ->and($rendered)->not->toContain('%7B');
+});
+
+it('reports reference tag links the destination field cannot resolve', function() {
+    $result = Vizy::$plugin->getHtmlImporter()->convert(
+        '<p><a href="{user:1:email}">Author</a> <a href="{entry:about-us:url||https://example.com/about}">About</a></p>',
+        VizyFixtureFactory::vizyField(),
+    );
+    $nodes = $result->document()->content()->nodes()[0]['content'];
+
+    expect($result->isLossless())->toBeFalse()
+        ->and(array_column($result->diagnostics(), 'code'))->toBe(['unsupportedLinkReference', 'unsupportedLinkReference'])
+        ->and(array_filter(array_column($nodes, 'marks')))->toBe([])
+        ->and(Vizy::$plugin->getContentText()->project($result->document(), 1000))->toContain('Author', 'About');
+});

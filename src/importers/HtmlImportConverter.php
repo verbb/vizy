@@ -103,6 +103,7 @@ final class HtmlImportConverter
         if (!$loaded) {
             throw new HtmlImportException('HTML import could not parse the supplied markup.');
         }
+
         $root = (new DOMXPath($dom))->query('//*[@data-vizy-import-root="1"]')->item(0);
 
         if (!$root instanceof DOMElement) {
@@ -124,6 +125,7 @@ final class HtmlImportConverter
             if ($inline !== []) {
                 $blocks[] = ['type' => 'paragraph', 'content' => $inline];
             }
+
             $inline = [];
         };
 
@@ -139,6 +141,7 @@ final class HtmlImportConverter
                 $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
             }
         }
+
         $flushInline();
 
         return $blocks;
@@ -151,6 +154,7 @@ final class HtmlImportConverter
         if ($rule) {
             return $this->_convertRuleNode($element, $rule, [], $depth);
         }
+
         $tag = strtolower($element->tagName);
 
         return match ($tag) {
@@ -184,6 +188,7 @@ final class HtmlImportConverter
             if ($inline !== [] || ($keepEmpty && $blocks === [])) {
                 $blocks[] = ['type' => 'paragraph', 'content' => $inline];
             }
+
             $inline = [];
         };
 
@@ -199,6 +204,7 @@ final class HtmlImportConverter
                 $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
             }
         }
+
         $flushInline(true);
 
         return $blocks;
@@ -211,6 +217,7 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode('heading') || !isset($this->headingLevels[$level])) {
             $this->_diagnose('disallowedHeading', "Heading level {$level} is not enabled for the destination field; its text was kept as a paragraph.", $element);
+
             return ['type' => 'paragraph', 'content' => $content];
         }
 
@@ -225,6 +232,7 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode('blockquote')) {
             $this->_diagnose('disallowedNode', 'Block quotes are not enabled for the destination field; their content was kept without the quote.', $element, ['type' => 'blockquote']);
+
             return $children;
         }
 
@@ -240,6 +248,7 @@ final class HtmlImportConverter
             if (strtolower($descendant->tagName) !== 'code') {
                 $this->_diagnose('unsupportedElement', "Unsupported element <{$descendant->tagName}> inside preformatted text was removed while its text was kept.", $descendant, ['tag' => strtolower($descendant->tagName)]);
             }
+
             $allowedAttributes = [];
 
             if (strtolower($descendant->tagName) === 'code' && $descendant->hasAttribute('class')) {
@@ -248,6 +257,7 @@ final class HtmlImportConverter
                 foreach ($classNames as $className) {
                     if (preg_match('/^language-([a-z0-9][a-z0-9_+-]{0,31})$/i', $className, $matches) === 1) {
                         $language = strtolower($matches[1]);
+
                         break;
                     }
                 }
@@ -256,12 +266,15 @@ final class HtmlImportConverter
                     $allowedAttributes[] = 'class';
                 }
             }
+
             $this->_diagnoseDiscardedAttributes($descendant, $allowedAttributes);
         }
+
         $text = $element->textContent;
 
         if (!$this->_allowsNode('codeBlock')) {
             $this->_diagnose('disallowedNode', 'Code blocks are not enabled for the destination field; their text was kept as a paragraph.', $element, ['type' => 'codeBlock']);
+
             return [['type' => 'paragraph', 'content' => $text === '' ? [] : [['type' => 'text', 'text' => $text]]]];
         }
 
@@ -292,16 +305,21 @@ final class HtmlImportConverter
                 if ($child instanceof DOMText && trim($child->nodeValue ?? '') === '') {
                     continue;
                 }
+
                 $this->_diagnose('invalidListChild', 'List content outside a list item was ignored.', $child);
+
                 continue;
             }
+
             $items[] = $this->_listItem($child, $depth + 1, $type === 'taskList');
         }
 
         if (!$this->_allowsNode($type)) {
             $this->_diagnose('disallowedNode', 'This list type is not enabled for the destination field; list items were kept as ordinary blocks.', $element, ['type' => $type]);
+
             return array_merge(...array_map(static fn(array $item): array => $item['content'] ?? [], $items));
         }
+
         $node = ['type' => $type, 'content' => $items];
 
         if ($type === 'orderedList' && $element->hasAttribute('start')) {
@@ -326,10 +344,12 @@ final class HtmlImportConverter
             foreach ($element->childNodes as $child) {
                 if ($child instanceof DOMElement && strtolower($child->tagName) === 'div') {
                     $contentRoot = $child;
+
                     break;
                 }
             }
         }
+
         $content = $this->_convertBlockChildren($contentRoot, $depth);
 
         if ($content === []) {
@@ -339,6 +359,7 @@ final class HtmlImportConverter
         if (!$task) {
             return ['type' => 'listItem', 'content' => $content];
         }
+
         $checked = strtolower($element->getAttribute('data-checked')) === 'true';
 
         if (!$checked) {
@@ -359,6 +380,7 @@ final class HtmlImportConverter
             if (!$child instanceof DOMElement) {
                 continue;
             }
+
             $tag = strtolower($child->tagName);
 
             if ($tag === 'summary' && $summary === null) {
@@ -367,6 +389,7 @@ final class HtmlImportConverter
                 $contentRoot = $child;
             }
         }
+
         $summaryContent = $summary ? $this->_trimInline($this->_convertInlineChildren($summary, [], $depth + 1)) : [];
         $content = [];
 
@@ -386,6 +409,7 @@ final class HtmlImportConverter
                         $content[] = ['type' => 'paragraph', 'content' => $this->_trimInline($inline)];
                         $inline = [];
                     }
+
                     $content = [...$content, ...$this->_convertBlockElement($child, $depth + 1)];
                 } else {
                     $inline = [...$inline, ...$this->_convertInlineNode($child, [], $depth + 1)];
@@ -405,6 +429,7 @@ final class HtmlImportConverter
             if ($summary !== null && !$this->_allowsNode('details')) {
                 $this->_diagnose('disallowedNode', 'Details are not enabled for the destination field; their content was kept without disclosure behaviour.', $element, ['type' => 'details']);
             }
+
             $fallback = $summaryContent === [] ? [] : [['type' => 'paragraph', 'content' => $summaryContent]];
 
             return [...$fallback, ...$content];
@@ -434,8 +459,10 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode('table')) {
             $this->_diagnose('disallowedNode', 'Tables are not enabled for the destination field; cell content was kept as paragraphs.', $element, ['type' => 'table']);
+
             return [...$captionBlocks, ...$this->_tableFallback($element, $depth)];
         }
+
         $rows = [];
 
         foreach ($this->_tableRows($element) as $row) {
@@ -447,8 +474,10 @@ final class HtmlImportConverter
                     if ($cell instanceof DOMElement || ($cell instanceof DOMText && trim($cell->nodeValue ?? '') !== '')) {
                         $this->_diagnose('invalidTableChild', 'Unsupported content in a table row was ignored.', $cell);
                     }
+
                     continue;
                 }
+
                 $this->_diagnoseDiscardedAttributes($cell, ['colspan', 'rowspan']);
                 $attrs = [];
 
@@ -463,6 +492,7 @@ final class HtmlImportConverter
                         }
                     }
                 }
+
                 $content = $this->_convertBlockChildren($cell, $depth + 1);
                 $cells[] = array_filter([
                     'type' => strtolower($cell->tagName) === 'th' ? 'tableHeader' : 'tableCell',
@@ -488,8 +518,10 @@ final class HtmlImportConverter
                 if ($child instanceof DOMText && trim($child->nodeValue ?? '') !== '') {
                     $this->_diagnose('invalidTableChild', 'Unsupported text directly inside a table was ignored.', $child);
                 }
+
                 continue;
             }
+
             $tag = strtolower($child->tagName);
 
             if ($tag === 'tr') {
@@ -533,6 +565,7 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode($type)) {
             $this->_diagnose('disallowedNode', "The {$type} node is not enabled for the destination field and was removed.", $element, ['type' => $type]);
+
             return [];
         }
 
@@ -561,8 +594,10 @@ final class HtmlImportConverter
                 : 'Images are not enabled for the destination field; alternative text was kept when available.';
             $this->_diagnose($code, $message, $element, ['type' => 'image', 'src' => $src]);
             $alt = trim($element->getAttribute('alt'));
+
             return $alt === '' ? [] : [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => $alt]]]];
         }
+
         $hasAlt = $element->hasAttribute('alt');
         $attrs = [
             'assetUid' => $assetUid,
@@ -592,6 +627,7 @@ final class HtmlImportConverter
     {
         $this->_diagnose('unsupportedElement', "Unsupported HTML element <{$element->tagName}> was removed while its readable content was kept.", $element, ['tag' => strtolower($element->tagName)]);
         $this->_diagnoseDiscardedAttributes($element);
+
         return $this->_convertBlockChildren($element, $depth);
     }
 
@@ -617,6 +653,7 @@ final class HtmlImportConverter
             if ($text === '') {
                 return [];
             }
+
             $result = ['type' => 'text', 'text' => $text];
 
             if ($marks !== []) {
@@ -629,6 +666,7 @@ final class HtmlImportConverter
         if (!$node instanceof DOMElement) {
             return [];
         }
+
         $rule = $this->_matchingRule($node, HtmlImportRule::PLACEMENT_INLINE);
 
         if ($rule) {
@@ -638,6 +676,7 @@ final class HtmlImportConverter
 
             return $this->_convertRuleNode($node, $rule, $marks, $depth);
         }
+
         $tag = strtolower($node->tagName);
 
         $classNames = preg_split('/\s+/', trim($node->getAttribute('class'))) ?: [];
@@ -645,6 +684,7 @@ final class HtmlImportConverter
         if ($tag === 'sup' && (in_array('footnote', $classNames, true) || strtolower($node->getAttribute('data-type')) === 'footnotereference')) {
             return $this->_footnoteReference($node);
         }
+
         $markType = match ($tag) {
             'strong', 'b' => 'bold',
             'em', 'i' => 'italic',
@@ -659,6 +699,7 @@ final class HtmlImportConverter
 
         if ($markType !== null) {
             $this->_diagnoseDiscardedAttributes($node);
+
             return $this->_withMark($node, $markType, [], $marks, $depth);
         }
 
@@ -676,12 +717,14 @@ final class HtmlImportConverter
 
         if ($tag === 'br') {
             $this->_diagnoseDiscardedAttributes($node);
+
             return [['type' => 'hardBreak']];
         }
 
         if ($tag === 'img') {
             $this->_diagnose('inlineImageMoved', 'An inline image was converted at the nearest block boundary.', $node);
             $fallback = $this->_image($node);
+
             return $this->_blocksAsInlineText($fallback);
         }
 
@@ -706,16 +749,19 @@ final class HtmlImportConverter
             } else {
                 $this->_diagnoseDiscardedAttributes($node);
             }
+
             return $this->_convertInlineChildren($node, $marks, $depth);
         }
 
         if ($this->_isBlockElement($node)) {
             $this->_diagnose('blockInsideInlineContent', "Block element <{$tag}> was flattened inside inline content.", $node);
+
             return $this->_blocksAsInlineText($this->_convertBlockElement($node, $depth));
         }
 
         $this->_diagnose('unsupportedElement', "Unsupported inline element <{$tag}> was removed while its text was kept.", $node, ['tag' => $tag]);
         $this->_diagnoseDiscardedAttributes($node);
+
         return $this->_convertInlineChildren($node, $marks, $depth);
     }
 
@@ -727,11 +773,13 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode('emoji')) {
             $this->_diagnose('disallowedNode', 'Emoji are not enabled for the destination field; the visible character was kept as text.', $element, ['type' => 'emoji']);
+
             return $emoji === '' ? [] : [['type' => 'text', 'text' => $emoji, ...($marks === [] ? [] : ['marks' => $marks])]];
         }
 
         if ($name === '' || preg_match('/^[a-z0-9_+-]{1,80}$/', $name) !== 1) {
             $this->_diagnose('invalidAttribute', 'The emoji name was missing or invalid; the visible character was kept as text.', $element, ['tag' => 'span', 'attribute' => 'data-name']);
+
             return $emoji === '' ? [] : [['type' => 'text', 'text' => $emoji, ...($marks === [] ? [] : ['marks' => $marks])]];
         }
 
@@ -754,6 +802,7 @@ final class HtmlImportConverter
         if (!$this->_allowsNode('footnoteReference')) {
             $this->_diagnose('disallowedNode', 'Footnotes are not enabled for the destination field; the note text was kept inline.', $element, ['type' => 'footnoteReference']);
             $text = trim($element->getAttribute('data-footnote-text')) ?: trim($element->textContent);
+
             return $text === '' ? [] : [['type' => 'text', 'text' => $text]];
         }
 
@@ -762,6 +811,7 @@ final class HtmlImportConverter
         if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $uid) !== 1) {
             $uid = StringHelper::UUID();
         }
+
         $classNames = preg_split('/\s+/', trim($element->getAttribute('class'))) ?: [];
         $legacy = in_array('footnote', $classNames, true) && !$element->hasAttribute('data-type');
         $fallbackText = trim($element->getAttribute('data-footnote-text'));
@@ -793,28 +843,35 @@ final class HtmlImportConverter
 
         if (!$this->_allowsNode('footnoteList')) {
             $this->_diagnose('disallowedNode', 'Footnote definitions are not enabled for the destination field.', $element, ['type' => 'footnoteList']);
+
             return $this->_convertBlockChildren($element, $depth);
         }
+
         $items = [];
 
         foreach ($element->getElementsByTagName('li') as $itemElement) {
             if (strtolower($itemElement->getAttribute('data-type')) !== 'footnoteitem') {
                 continue;
             }
+
             $uid = strtolower(trim($itemElement->getAttribute('data-footnote-uid')));
 
             if (preg_match('/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/', $uid) !== 1) {
                 $this->_diagnose('invalidAttribute', 'A footnote definition with an invalid identity was ignored.', $itemElement, ['attribute' => 'data-footnote-uid']);
+
                 continue;
             }
+
             $contentRoot = null;
 
             foreach ($itemElement->childNodes as $child) {
                 if ($child instanceof DOMElement && $child->hasAttribute('data-footnote-content')) {
                     $contentRoot = $child;
+
                     break;
                 }
             }
+
             $content = $this->_convertBlockChildren($contentRoot ?? $itemElement, $depth + 1);
             $content = $content !== [] ? $content : [['type' => 'paragraph', 'content' => []]];
             $items[] = [
@@ -832,6 +889,7 @@ final class HtmlImportConverter
         if ($this->footnoteDefinitions === []) {
             return $content;
         }
+
         $listIndex = null;
         $defined = [];
 
@@ -839,6 +897,7 @@ final class HtmlImportConverter
             if (($node['type'] ?? null) !== 'footnoteList') {
                 continue;
             }
+
             $listIndex = $index;
 
             foreach ($node['content'] ?? [] as $item) {
@@ -849,6 +908,7 @@ final class HtmlImportConverter
                 }
             }
         }
+
         $missing = array_values(array_filter(
             $this->footnoteDefinitions,
             static fn(array $item): bool => !isset($defined[$item['attrs']['footnoteUid']]),
@@ -860,10 +920,12 @@ final class HtmlImportConverter
 
         if ($listIndex !== null) {
             $content[$listIndex]['content'] = [...($content[$listIndex]['content'] ?? []), ...$missing];
+
             return $content;
         }
 
         $content[] = ['type' => 'footnoteList', 'content' => $missing];
+
         return $content;
     }
 
@@ -882,14 +944,30 @@ final class HtmlImportConverter
         if (in_array('classes', $this->field->linkSettings, true)) {
             $allowedAttributes[] = 'class';
         }
+
         $this->_diagnoseDiscardedAttributes($element, $allowedAttributes);
         $href = trim($element->getAttribute('href'));
-        $safe = $href === '' ? null : SafeHtml::sanitizeUri($href, SafeHtml::LINK_SCHEMES);
+
+        // CKEditor and Redactor store element links as Craft reference tags, such as
+        // `{entry:12@1:url||https://…}`. HTMLPurifier would percent-encode one into a broken
+        // relative URL, so keep supported tags as written. `Link::resolveHref()` parses them
+        // when rendering and sanitizes the resulting URL there.
+        if (preg_match('/^\{(?:entry|asset|category):\d+(?:@\d+)?(?::url)?(?:\|\|[^{}]*)?\}(?:[?#][^{}]*)?$/', $href) === 1) {
+            $safe = $href;
+        } elseif (preg_match('/^\{[a-z][a-z0-9_-]*:[^{}]*\}/i', $href) === 1) {
+            $this->_diagnose('unsupportedLinkReference', 'A link to a Craft reference tag the destination field cannot resolve was removed while its text was kept.', $element, ['href' => $href]);
+
+            return $this->_convertInlineChildren($element, $marks, $depth);
+        } else {
+            $safe = $href === '' ? null : SafeHtml::sanitizeUri($href, SafeHtml::LINK_SCHEMES);
+        }
 
         if ($safe === null) {
             $this->_diagnose('unsafeLink', 'A link with an empty or unsafe destination was removed while its text was kept.', $element, ['href' => $href]);
+
             return $this->_convertInlineChildren($element, $marks, $depth);
         }
+
         [$type, $value] = $this->_semanticLinkValue($safe);
         $target = strtolower(trim($element->getAttribute('target')));
         $newWindow = in_array('newWindow', $this->field->linkSettings, true) && $target === '_blank';
@@ -897,6 +975,7 @@ final class HtmlImportConverter
         if (in_array('newWindow', $this->field->linkSettings, true) && !in_array($target, ['', '_self', '_blank'], true)) {
             $this->_diagnose('unsupportedLinkTarget', "The link target {$target} is not represented by the destination schema and was removed.", $element, ['target' => $target]);
         }
+
         $attrs = [
             'type' => $type,
             'value' => $value,
@@ -940,13 +1019,16 @@ final class HtmlImportConverter
 
         if ($annotation === '') {
             $this->_diagnose('invalidRubyText', 'Ruby text without an annotation was kept as ordinary text.', $element);
+
             return $this->_convertRubyBase($element, $marks, $depth);
         }
 
         if (!$this->_allowsMark('rubyText')) {
             $this->_diagnose('disallowedMark', 'The rubyText mark is not enabled for the destination field; its text was kept without that annotation.', $element, ['type' => 'rubyText']);
+
             return $this->_convertRubyBase($element, $marks, $depth);
         }
+
         $rubyMark = ['type' => 'rubyText', 'attrs' => ['rt' => mb_substr($annotation, 0, 200)]];
 
         return $this->_convertRubyBase($element, [...$marks, $rubyMark], $depth);
@@ -959,12 +1041,14 @@ final class HtmlImportConverter
         if ($base instanceof DOMElement) {
             return $this->_convertInlineChildren($base, $marks, $depth);
         }
+
         $nodes = [];
 
         foreach ($element->childNodes as $child) {
             if ($child instanceof DOMElement && in_array(strtolower($child->tagName), ['rt', 'rp'], true)) {
                 continue;
             }
+
             $nodes = [...$nodes, ...$this->_convertInlineNode($child, $marks, $depth + 1)];
         }
 
@@ -986,8 +1070,10 @@ final class HtmlImportConverter
     {
         if (!$this->_allowsMark($type)) {
             $this->_diagnose('disallowedMark', "The {$type} mark is not enabled for the destination field; its text was kept without that formatting.", $element, ['type' => $type]);
+
             return $this->_convertInlineChildren($element, $marks, $depth);
         }
+
         $mark = array_filter(['type' => $type, 'attrs' => $attrs], static fn(mixed $value): bool => $value !== []);
         $key = json_encode($mark, JSON_THROW_ON_ERROR);
         $indexed = [];
@@ -995,6 +1081,7 @@ final class HtmlImportConverter
         foreach ($marks as $existing) {
             $indexed[json_encode($existing, JSON_THROW_ON_ERROR)] = $existing;
         }
+
         $indexed[$key] = $mark;
 
         return $this->_convertInlineChildren($element, array_values($indexed), $depth);
@@ -1006,6 +1093,7 @@ final class HtmlImportConverter
             $attrs = $rule->resolveAttributes($element);
         } catch (Throwable $exception) {
             $this->_diagnose('importRuleFailed', "HTML import rule {$rule->type} failed: {$exception->getMessage()}", $element, ['type' => $rule->type]);
+
             return $this->_convertInlineChildren($element, $marks, $depth);
         }
 
@@ -1016,6 +1104,7 @@ final class HtmlImportConverter
     {
         if (!$this->_allowsNode($rule->type)) {
             $this->_diagnose('disallowedNode', "The {$rule->type} node is not enabled for the destination field.", $element, ['type' => $rule->type]);
+
             return $rule->placement === HtmlImportRule::PLACEMENT_BLOCK
                 ? $this->_convertBlockChildren($element, $depth)
                 : $this->_convertInlineChildren($element, $marks, $depth);
@@ -1025,10 +1114,12 @@ final class HtmlImportConverter
             $attrs = $rule->resolveAttributes($element);
         } catch (Throwable $exception) {
             $this->_diagnose('importRuleFailed', "HTML import rule {$rule->type} failed: {$exception->getMessage()}", $element, ['type' => $rule->type]);
+
             return $rule->placement === HtmlImportRule::PLACEMENT_BLOCK
                 ? $this->_convertBlockChildren($element, $depth)
                 : $this->_convertInlineChildren($element, $marks, $depth);
         }
+
         $content = match ($rule->content) {
             HtmlImportRule::CONTENT_BLOCK => $this->_convertBlockChildren($element, $depth),
             HtmlImportRule::CONTENT_INLINE => $this->_trimInline($this->_convertInlineChildren($element, $marks, $depth)),
@@ -1083,6 +1174,7 @@ final class HtmlImportConverter
         };
         $walk($blocks);
         $value = trim(implode(' ', array_filter($text, static fn(string $part): bool => trim($part) !== '')));
+
         return $value === '' ? [] : [['type' => 'text', 'text' => $value]];
     }
 
@@ -1094,6 +1186,7 @@ final class HtmlImportConverter
             if ($nodes[0]['text'] !== '') {
                 break;
             }
+
             array_shift($nodes);
         }
 
@@ -1104,6 +1197,7 @@ final class HtmlImportConverter
             if ($nodes[$last]['text'] !== '') {
                 break;
             }
+
             array_pop($nodes);
         }
 
@@ -1146,10 +1240,13 @@ final class HtmlImportConverter
                     if ($sibling instanceof DOMElement && strtolower($sibling->tagName) === strtolower($node->tagName)) {
                         $index++;
                     }
+
                     $sibling = $sibling->previousSibling;
                 }
+
                 array_unshift($parts, strtolower($node->tagName) . "[{$index}]");
             }
+
             $node = $node->parentNode;
         }
 
