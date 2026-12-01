@@ -25,6 +25,8 @@ final class Vizy3DocumentAdapter
 
     private const UNRESOLVED_IMAGE_TYPE = 'vizy3Image';
 
+    private const UNSUPPORTED_IFRAME_TYPE = 'vizy3Iframe';
+
 
     // Properties
     // =========================================================================
@@ -156,6 +158,10 @@ final class Vizy3DocumentAdapter
 
         if ($node['type'] === 'image') {
             return $this->_convertImage($node, $path);
+        }
+
+        if ($node['type'] === 'iframe') {
+            return $this->_convertIframe($node, $path);
         }
 
         return $this->_sanitizeProseNode($node);
@@ -380,6 +386,47 @@ final class Vizy3DocumentAdapter
         }
 
         return $node;
+    }
+
+    /**
+     * Vizy 3 stored iframe URLs as typed, and browsers load them with surrounding whitespace or
+     * without a protocol (`//player.vimeo.com/…`). Vizy 4 requires an http(s) URL, so those are
+     * normalised, and any other URL is kept as unsupported content rather than failing the field.
+     */
+    private function _convertIframe(array $node, string $path): array
+    {
+        // An iframe with no or null attrs has no URL, so it's kept as unsupported content below.
+        // Attrs that are another non-object are left for the canonical validator to report.
+        if (isset($node['attrs']) && !is_array($node['attrs'])) {
+            return $this->_sanitizeProseNode($node);
+        }
+
+        // Read the URL from the same attribute the canonical validator checks.
+        $key = isset($node['attrs']['url']) ? 'url' : 'src';
+        $url = $node['attrs'][$key] ?? null;
+        $url = is_string($url) ? trim($url) : '';
+
+        if (str_starts_with($url, '//')) {
+            $url = 'https:' . $url;
+        }
+
+        if (!preg_match('#^https?://#i', $url)) {
+            Vizy::warning('Preserved Vizy 3 iframe at {path}{location} as unsupported content, because its URL “{url}” isn’t an http(s) URL.', [
+                'path' => $path,
+                'location' => $this->_location,
+                'url' => is_string($node['attrs'][$key] ?? null) ? $node['attrs'][$key] : '',
+            ]);
+
+            // Like an unmatched image, this keeps the original node under a type Vizy 4 doesn't
+            // register, so it shows as a placeholder in the editor and renders nothing.
+            $node['type'] = self::UNSUPPORTED_IFRAME_TYPE;
+
+            return $this->_sanitizeProseNode($node);
+        }
+
+        $node['attrs'][$key] = $url;
+
+        return $this->_sanitizeProseNode($node);
     }
 
     /**

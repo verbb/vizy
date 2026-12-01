@@ -49,3 +49,61 @@ it('resolves legacy Craft references after semantic link conversion', function()
         expect(Link::resolveHref($attrs, $entry->siteId))->toBe($entry->getUrl());
     }
 });
+
+it('normalizes Vizy 3 iframe URLs that browsers accepted', function(string $url, string $expected) {
+    $legacy = [
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Intro']]],
+        ['type' => 'iframe', 'attrs' => ['url' => $url, 'frameborder' => 0, 'allowfullscreen' => true]],
+    ];
+    $document = Vizy::$plugin->getDocuments()->normalizeDetached($legacy, []);
+
+    expect($document->toArray()['content'][1])->toBe([
+        'type' => 'iframe', 'attrs' => ['url' => $expected, 'frameborder' => 0, 'allowfullscreen' => true],
+    ])
+        ->and((string)$document->render())->toContain('Intro')->toContain('src="' . $expected . '"');
+})->with([
+    'protocol-relative' => ['//player.vimeo.com/video/76979871', 'https://player.vimeo.com/video/76979871'],
+    'surrounding spaces' => [' https://www.youtube.com/embed/dQw4w9WgXcQ ', 'https://www.youtube.com/embed/dQw4w9WgXcQ'],
+    'spaced protocol-relative' => ["\t//player.vimeo.com/video/76979871\n", 'https://player.vimeo.com/video/76979871'],
+    'http' => ['http://example.test/embed', 'http://example.test/embed'],
+]);
+
+it('keeps Vizy 3 iframes without an http(s) URL as unsupported content', function(mixed $url) {
+    $iframe = ['type' => 'iframe', 'attrs' => ['url' => $url, 'frameborder' => 0]];
+    $legacy = [
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Intro']]],
+        $iframe,
+    ];
+    $document = Vizy::$plugin->getDocuments()->normalizeDetached($legacy, []);
+    $html = (string)$document->render();
+
+    expect($document->toArray()['content'][1])->toBe(['type' => 'vizy3Iframe', 'attrs' => $iframe['attrs']])
+        ->and($html)->toContain('Intro')->not->toContain('<iframe')
+        ->and((new \verbb\vizy\document\DocumentSerializer())->serialize($document)['content'][1])
+        ->toBe(['type' => 'vizy3Iframe', 'attrs' => $iframe['attrs']]);
+})->with([
+    'scheme-less' => ['www.youtube.com/embed/abc'],
+    'script' => ['javascript:alert(1)'],
+    'blank' => ['   '],
+    'missing' => [null],
+]);
+
+it('keeps a Vizy 3 iframe with no attributes as unsupported content', function() {
+    $document = Vizy::$plugin->getDocuments()->normalizeDetached([
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Intro']]],
+        ['type' => 'iframe'],
+    ], []);
+
+    expect($document->toArray()['content'][1])->toBe(['type' => 'vizy3Iframe'])
+        ->and((string)$document->render())->toContain('Intro')->not->toContain('<iframe');
+});
+
+it('keeps a Vizy 3 iframe with null attributes as unsupported content', function() {
+    $document = Vizy::$plugin->getDocuments()->normalizeDetached([
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Intro']]],
+        ['type' => 'iframe', 'attrs' => null],
+    ], []);
+
+    expect($document->toArray()['content'][1]['type'])->toBe('vizy3Iframe')
+        ->and((string)$document->render())->toContain('Intro')->not->toContain('<iframe');
+});
