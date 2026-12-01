@@ -313,7 +313,8 @@ final class RichTextConversions extends Component
 
             try {
                 [$document, $owner] = $this->_outboundDocument($value, $context, $field);
-                $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+                // Plain Text only shows this HTML as the original, so it needn't generate image transforms.
+                $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($document, $target['id'] !== self::TARGET_PLAIN_TEXT);
                 $destinationValue = $this->_outboundValue($document, $owner, $targetField, $target['id'], $portableHtml);
                 $assessment = $this->_outboundAssessment($document->toArray(), $target['id'], $portableHtml, $destinationValue);
                 $site = Craft::$app->getSites()->getSiteById((int)$context['siteId']);

@@ -45,16 +45,18 @@ final class Renderer extends Component
     }
 
     /**
-     * Renders stable migration HTML without project templates or Vizy Blocks.
+     * Renders stable migration HTML without project templates or Vizy Blocks. Stored HTML
+     * gets final image transform URLs, so Craft generates missing transforms during the render.
+     * Pass `$stored` as false for a preview, which keeps Craft's deferred generation.
      */
-    public function renderPortableDocument(VizyDocument $document): string
+    public function renderPortableDocument(VizyDocument $document, bool $stored = true): string
     {
         return $this->_renderNodes(
             $document->content()->nodes(),
             $document,
             ['portable' => true],
             $document->content()->path(),
-            RenderContext::fromDocument($document, true),
+            RenderContext::fromDocument($document, $stored),
         );
     }
 

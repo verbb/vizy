@@ -145,6 +145,9 @@ final class RichTextConversionsController extends Controller
         $field = trim((string)$this->request->getRequiredBodyParam('field'));
         $destination = trim((string)$this->request->getRequiredBodyParam('destination'));
 
+        // Copies to CKEditor or Redactor generate missing image transforms while analysing.
+        App::maxPowerCaptain();
+
         try {
             $analysis = Vizy::$plugin->getRichTextConversions()->analyzeFromVizy(
                 $field,
@@ -181,6 +184,9 @@ final class RichTextConversionsController extends Controller
         $allowLossy = (bool)$this->request->getBodyParam('allowLossy', false);
         $confirmed = (bool)$this->request->getBodyParam('confirm', false);
         $analysis = null;
+
+        // The analysis may generate image transforms, so it runs with the copy's limits.
+        App::maxPowerCaptain();
 
         try {
             $analysis = Vizy::$plugin->getRichTextConversions()->analyzeFromVizy(

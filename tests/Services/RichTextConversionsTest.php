@@ -772,6 +772,28 @@ namespace {
             ->and($plan['content']['noticeCounts'] ?? null)->toBe([]);
     });
 
+    it('leaves image transforms for later when analysing a Plain Text copy', function() {
+        $asset = outboundTestAsset();
+        $transform = new craft\models\ImageTransform(['name' => 'Plain ' . $asset->filename, 'handle' => 'plain' . StringHelper::randomString(8), 'width' => 10, 'height' => 10]);
+        expect(Craft::$app->getImageTransforms()->saveTransform($transform))->toBeTrue();
+        $transform = Craft::$app->getImageTransforms()->getTransformByHandle($transform->handle);
+        $fixture = outboundVizyConversionFixture(outboundHtmlDocument([
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Photo']]],
+            ['type' => 'image', 'attrs' => ['assetUid' => $asset->uid]],
+        ]));
+        $fixture['field']->defaultTransform = $transform->uid;
+        expect(Craft::$app->getFields()->saveField($fixture['field']))->toBeTrue();
+
+        $plan = Vizy::$plugin->getRichTextConversions()->analyzeFromVizy(
+            $fixture['field']->handle,
+            $fixture['destinationField']->handle,
+        );
+
+        // Plain Text discards images, so the analysis shouldn't generate their transforms.
+        expect($plan['content']['samples'][0]['destinationPreview'])->toBe('Photo')
+            ->and($asset->getUrl($transform->handle))->toContain('generate-transform');
+    });
+
     it('includes soft-deleted owners in outbound analysis', function() {
         $fixture = outboundVizyConversionFixture('<p>Retained trashed content.</p>');
         expect(Craft::$app->getElements()->deleteElement($fixture['owner']))->toBeTrue();
