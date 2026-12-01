@@ -2,6 +2,7 @@
 namespace verbb\vizy\services;
 
 use verbb\vizy\Vizy;
+use verbb\vizy\base\RenderContext;
 use verbb\vizy\content\Change;
 use verbb\vizy\document\VizyDocument;
 use verbb\vizy\fields\VizyField;
@@ -78,14 +79,17 @@ final class RichTextConversions extends Component
                 if ($source['type'] !== $sourceType) {
                     continue;
                 }
+
                 $source['fields'][] = [
                     'uid' => $field->uid,
                     'handle' => $field->handle,
                     'name' => $field->name,
                     'label' => sprintf('%s (%s)', $field->name, $field->handle),
                 ];
+
                 break;
             }
+
             unset($source);
         }
 
@@ -103,6 +107,7 @@ final class RichTextConversions extends Component
             );
             $source['fieldCount'] = count($source['fields']);
         }
+
         unset($source);
 
         return $sources;
@@ -195,6 +200,7 @@ final class RichTextConversions extends Component
                     'typeLabel' => $target['label'],
                     'label' => sprintf('%s — %s (%s)', $target['label'], $field->name, $field->handle),
                 ];
+
                 break;
             }
         }
@@ -287,10 +293,12 @@ final class RichTextConversions extends Component
             if (!isset($groups[$groupKey])) {
                 $groups[$groupKey] = ['path' => $schemaPath, 'occurrences' => 0];
             }
+
             $groups[$groupKey]['occurrences']++;
 
             if ($value === null || $value === '') {
                 $empty++;
+
                 return Change::unchanged();
             }
 
@@ -465,17 +473,20 @@ final class RichTextConversions extends Component
         if ($sampleLimit < 0 || $sampleLimit > 1000) {
             throw new InvalidArgumentException('sampleLimit must be between 0 and 1000.');
         }
+
         $field = $this->_field($fieldSelector);
         $sourceType = $field instanceof MissingField ? $field->expectedType : $field::class;
 
         if (!in_array($sourceType, [self::CKEDITOR_FIELD, self::REDACTOR_FIELD], true)) {
             throw new InvalidArgumentException("Field '{$field->handle}' is not a CKEditor or Redactor field.");
         }
+
         $editorConfigData = Vizy::$plugin->getEditorConfigs()->getConfig($editorConfig);
 
         if ($editorConfigData === null) {
             throw new InvalidArgumentException("Unknown Vizy Editor Config: {$editorConfig}.");
         }
+
         $targetField = new VizyField([
             'uid' => $field->uid,
             'name' => $field->name,
@@ -519,12 +530,15 @@ final class RichTextConversions extends Component
             if (!isset($groups[$groupKey])) {
                 $groups[$groupKey] = ['path' => $schemaPath, 'occurrences' => 0];
             }
+
             $groups[$groupKey]['occurrences']++;
 
             if ($value === null || (is_string($value) && trim($value) === '')) {
                 $empty++;
+
                 return Change::unchanged();
             }
+
             $populated++;
             $sample = $this->_sample($context, $value);
 
@@ -536,6 +550,7 @@ final class RichTextConversions extends Component
                     $sample = array_replace($this->_inboundFeedbackSample($context, $value), $sample);
                     $samples[] = $sample;
                 }
+
                 return Change::unchanged();
             }
 
@@ -569,6 +584,7 @@ final class RichTextConversions extends Component
                 $sample = array_replace($this->_inboundFeedbackSample($context, $value), $sample);
                 $samples[] = $sample;
             }
+
             return Change::unchanged();
         }, ['dryRun' => true]);
 
@@ -637,21 +653,25 @@ final class RichTextConversions extends Component
         if ($field->editorConfig !== $plan['editorConfig']) {
             throw new RuntimeException("The Vizy field does not use the planned Editor Config '{$plan['editorConfig']}'.");
         }
+
         $currentLocationMapHash = hash('sha256', Json::encode(Vizy::$plugin->getContent()->captureFieldLocations($plan['fieldUid'])));
 
         if (!hash_equals($plan['locationMapHash'], $currentLocationMapHash)) {
             throw new RuntimeException('The planned field placements have changed. Restore the reviewed Project Config or generate a new conversion plan.');
         }
+
         $config = Vizy::$plugin->getEditorConfigs()->getConfig($field->editorConfig);
 
         if ($config === null || !hash_equals($plan['editorConfigHash'], $this->_editorConfigHash($config))) {
             throw new RuntimeException('The planned Vizy Editor Config has changed. Generate a new conversion plan before applying it.');
         }
+
         $db = Craft::$app->getDb();
 
         if (!$db->getTransaction()?->getIsActive()) {
             throw new RuntimeException('Rich-text conversion writes require an active content migration transaction.');
         }
+
         $checkpoints = [];
         $alreadyCanonical = 0;
         $converted = 0;
@@ -673,6 +693,7 @@ final class RichTextConversions extends Component
             try {
                 Vizy::$plugin->getDocuments()->normalizeDetached($value);
                 $alreadyCanonical++;
+
                 return Change::unchanged();
             } catch (Throwable) {
                 // Source HTML is expected until this exact occurrence is converted.
@@ -681,6 +702,7 @@ final class RichTextConversions extends Component
             if (!is_string($value)) {
                 throw new RuntimeException('A planned rich-text value is neither source HTML nor a canonical Vizy document.');
             }
+
             $this->_checkpoint($context, $field, $plan['planHash'], $checkpoints);
             $result = Vizy::$plugin->getHtmlImporter()->convert(
                 $value,
@@ -697,6 +719,7 @@ final class RichTextConversions extends Component
                     $diagnosticCounts[$diagnostic->code] = ($diagnosticCounts[$diagnostic->code] ?? 0) + 1;
                 }
             }
+
             $canonical = Vizy::$plugin->getDocuments()->serializeValue($result->document());
             Vizy::$plugin->getDocuments()->normalizeDetached($canonical);
             $converted++;
@@ -709,10 +732,13 @@ final class RichTextConversions extends Component
 
             if ($value === null) {
                 $verification['empty']++;
+
                 return Change::unchanged();
             }
+
             Vizy::$plugin->getDocuments()->normalizeDetached($value);
             $verification['canonical']++;
+
             return Change::unchanged();
         }, ['db' => $db, 'dryRun' => true]);
         ksort($diagnosticCounts);
@@ -720,6 +746,7 @@ final class RichTextConversions extends Component
         if ($verification['occurrences'] !== $write['matched']) {
             throw new RuntimeException('Rich-text conversion verification found a different number of field occurrences.');
         }
+
         return [
             'planHash' => $plan['planHash'],
             'fieldUid' => $plan['fieldUid'],
@@ -751,6 +778,7 @@ final class RichTextConversions extends Component
         if ($analysis['status'] === 'requires-review' && !$allowLossy) {
             throw new RuntimeException('The rich-text conversion would be lossy. Review the analysis and rerun with --allowLossy only if those diagnostics are acceptable.');
         }
+
         $applyPlan = [
             'version' => 1,
             'fieldUid' => $analysis['source']['fieldUid'],
@@ -773,6 +801,7 @@ final class RichTextConversions extends Component
         if (is_file($migrationPath)) {
             throw new RuntimeException("Content migration already exists: {$migrationPath}");
         }
+
         FileHelper::createDirectory($contentMigrator->migrationPath);
         FileHelper::writeToFile($migrationPath, $this->migrationCode(
             $contentMigrator->migrationNamespace,
@@ -785,8 +814,10 @@ final class RichTextConversions extends Component
 
         if (!is_array($sourceConfig)) {
             FileHelper::unlink($migrationPath);
+
             throw new RuntimeException('The source field does not have a Project Config definition.');
         }
+
         $targetField = new VizyField([
             'uid' => $applyPlan['fieldUid'],
             'name' => $analysis['source']['name'],
@@ -805,12 +836,15 @@ final class RichTextConversions extends Component
             if (!$convertedField instanceof VizyField) {
                 throw new RuntimeException('Project Config did not replace the source field with a Vizy field.');
             }
+
             $contentMigrator->migrateUp($migrationName);
         } catch (Throwable $exception) {
             $projectConfig->set($fieldPath, $sourceConfig);
             FileHelper::unlink($migrationPath);
+
             throw $exception;
         }
+
         return [
             'analysis' => $analysis,
             'migrationName' => $migrationName,
@@ -836,6 +870,7 @@ final class RichTextConversions extends Component
         foreach ($properties as $name => $value) {
             $lines[] = '    public string $' . $name . ' = ' . var_export($value, true) . ';';
         }
+
         $lines[] = '    public array $locationMap = ' . preg_replace('/^/m', '    ', var_export($plan['locationMap'], true)) . ';';
         $lines[] = '    public bool $strict = ' . ($plan['strict'] ? 'true' : 'false') . ';';
 
@@ -1006,6 +1041,7 @@ final class RichTextConversions extends Component
         ];
 
         $this->lastOutboundApplyResult = $result;
+
         return $result;
     }
 
@@ -1188,6 +1224,7 @@ final class RichTextConversions extends Component
                 $skipped[] = $details + [
                     'reason' => Craft::t('vizy', 'Entries using this layout will be skipped because the destination field has not been added to it.'),
                 ];
+
                 continue;
             }
 
@@ -1195,6 +1232,7 @@ final class RichTextConversions extends Component
                 $ambiguous[] = $details + [
                     'reason' => Craft::t('vizy', 'This layout contains repeated source or destination placements, so Vizy cannot safely choose a pair.'),
                 ];
+
                 continue;
             }
 
@@ -1294,8 +1332,10 @@ final class RichTextConversions extends Component
                     }
                 }
             }
+
             unset($placements);
         }
+
         unset($definition);
 
         return $map;
@@ -1388,6 +1428,7 @@ final class RichTextConversions extends Component
         $sample['elementUrl'] = method_exists($owner, 'getCpEditUrl') ? $owner->getCpEditUrl() : null;
         $sample['siteName'] = $site?->name;
         $sample['variantLabel'] = $this->_occurrenceVariantLabel($context, $owner);
+
         return $sample;
     }
 
@@ -1405,6 +1446,7 @@ final class RichTextConversions extends Component
         $sample['elementUrl'] = $owner && method_exists($owner, 'getCpEditUrl') ? $owner->getCpEditUrl() : null;
         $sample['siteName'] = $site?->name;
         $sample['variantLabel'] = $owner ? $this->_occurrenceVariantLabel($context, $owner) : null;
+
         return $sample;
     }
 
@@ -1470,6 +1512,7 @@ final class RichTextConversions extends Component
                         'code' => 'invalid-node-discarded',
                         'message' => 'An invalid Vizy node will be discarded.',
                     ];
+
                     continue;
                 }
 
@@ -1480,6 +1523,7 @@ final class RichTextConversions extends Component
                         'code' => 'vizy-blocks-discarded',
                         'message' => 'Vizy Blocks and all of their custom-field data will be discarded.',
                     ];
+
                     continue;
                 }
 
@@ -1547,7 +1591,7 @@ final class RichTextConversions extends Component
         string $targetId,
     ): string {
         $value = $targetId === self::TARGET_PLAIN_TEXT
-            ? $this->_plainText($document->toArray()['content'] ?? [])
+            ? $this->_plainText($document->toArray()['content'] ?? [], RenderContext::fromDocument($document))
             : Vizy::$plugin->getRenderer()->renderPortableDocument($document);
         $normalized = $targetField->normalizeValue($value, $owner);
         $serialized = $targetField->serializeValue($normalized, $owner);
@@ -1567,7 +1611,11 @@ final class RichTextConversions extends Component
         return $serialized;
     }
 
-    private function _plainText(array $nodes): string
+    /**
+     * Flattens a document into readable lines. Footnotes are numbered as the HTML render
+     * numbers them, with each reference marked `[n]` and the notes listed once at the end.
+     */
+    private function _plainText(array $nodes, RenderContext $ctx): string
     {
         $text = '';
         $lineNodes = [
@@ -1595,11 +1643,13 @@ final class RichTextConversions extends Component
 
             if ($type === 'text') {
                 $text .= (string)($node['text'] ?? '');
+
                 continue;
             }
 
             if ($type === 'hardBreak') {
                 $text .= "\n";
+
                 continue;
             }
 
@@ -1607,16 +1657,42 @@ final class RichTextConversions extends Component
                 $emoji = (string)($node['attrs']['emoji'] ?? '');
                 $name = (string)($node['attrs']['name'] ?? '');
                 $text .= $emoji !== '' ? $emoji : ($name !== '' ? ":{$name}:" : '');
+
                 continue;
             }
 
             if ($type === 'footnoteReference') {
-                $text .= (string)($node['attrs']['fallbackText'] ?? '');
+                $number = $this->_footnoteNumber($node, $ctx);
+
+                if ($number !== null) {
+                    $text .= "[{$number}]";
+                }
+
                 continue;
             }
 
+            if ($type === 'tableRow') {
+                // Each row stays on one line, with its cells separated so their values don't run together.
+                $cells = [];
+
+                foreach ($node['content'] ?? [] as $cell) {
+                    if (is_array($cell)) {
+                        $cellText = $this->_plainText(is_array($cell['content'] ?? null) ? $cell['content'] : [], $ctx);
+                        $cells[] = trim(preg_replace('/\s*\n\s*/', ' ', $cellText) ?? $cellText);
+                    }
+                }
+
+                $text .= implode(' | ', $cells) . "\n";
+
+                continue;
+            }
+
+            if ($type === 'footnoteItem' && ($number = $this->_footnoteNumber($node, $ctx)) !== null) {
+                $text .= "{$number}. ";
+            }
+
             if (is_array($node['content'] ?? null)) {
-                $text .= $this->_plainText($node['content']);
+                $text .= $this->_plainText($node['content'], $ctx);
             }
 
             if (in_array($type, $lineNodes, true) && !str_ends_with($text, "\n")) {
@@ -1625,6 +1701,13 @@ final class RichTextConversions extends Component
         }
 
         return rtrim($text, "\n");
+    }
+
+    private function _footnoteNumber(array $node, RenderContext $ctx): ?int
+    {
+        $uid = $node['attrs']['footnoteUid'] ?? null;
+
+        return is_string($uid) && $uid !== '' ? $ctx->footnoteNumber($uid) : null;
     }
 
     private function _blockTypeLabels(array $counts): array
@@ -1641,6 +1724,7 @@ final class RichTextConversions extends Component
         }
 
         usort($rows, static fn(array $a, array $b): int => strnatcasecmp($a['label'], $b['label']));
+
         return $rows;
     }
 
@@ -1656,18 +1740,21 @@ final class RichTextConversions extends Component
         if ($selector === '') {
             throw new InvalidArgumentException('A field handle or UID is required.');
         }
+
         $field = Craft::$app->getFields()->getFieldByHandle($selector)
             ?? Craft::$app->getFields()->getFieldByUid($selector);
 
         if (!$field) {
             throw new InvalidArgumentException("Field '{$selector}' was not found.");
         }
+
         return $field;
     }
 
     private function _editorConfigHash(array $config): string
     {
         $editorConfigs = Vizy::$plugin->getEditorConfigs();
+
         return $editorConfigs->fingerprintAuthorable($editorConfigs->authorablePayload($config));
     }
 
@@ -1678,6 +1765,7 @@ final class RichTextConversions extends Component
         foreach ($context['path'] as $segment) {
             if (is_string($segment)) {
                 $segments[] = ['placementUid' => $segment];
+
                 continue;
             }
 
@@ -1685,6 +1773,7 @@ final class RichTextConversions extends Component
                 $segments[] = array_intersect_key($segment, array_flip(['containerFieldUid', 'fieldUid', 'placementUid', 'layoutUid']));
             }
         }
+
         return [
             'rootFieldUid' => $context['rootFieldUid'],
             'rootPlacementUid' => $context['rootPlacementUid'],
@@ -1708,6 +1797,7 @@ final class RichTextConversions extends Component
         if (mb_strlen($preview) > 500) {
             $preview = mb_substr($preview, 0, 497) . '...';
         }
+
         return [
             'rowId' => (int)$context['rowId'],
             'elementId' => (int)$context['elementId'],
@@ -1805,6 +1895,7 @@ final class RichTextConversions extends Component
         if (isset($checkpoints[$key])) {
             return;
         }
+
         $owner = Craft::$app->getElements()->getElementById(
             (int)$context['elementId'],
             $context['elementType'],
@@ -1819,6 +1910,7 @@ final class RichTextConversions extends Component
                 if ($placement->uid === $context['rootPlacementUid'] && $placement->getFieldUid() === $targetField->uid) {
                     $rootField = clone $targetField;
                     $rootField->layoutElement = $placement;
+
                     break;
                 }
             }
@@ -1827,11 +1919,13 @@ final class RichTextConversions extends Component
         if (!$owner || !$rootField) {
             throw new RuntimeException("Unable to capture a recovery checkpoint for element {$context['elementId']}.");
         }
+
         $id = Vizy::$plugin->getContentRecovery()->capture($owner, $rootField, 'rich-text-conversion:' . $planHash);
 
         if ($id === null) {
             throw new RuntimeException("Unable to persist a recovery checkpoint for element {$context['elementId']}.");
         }
+
         $checkpoints[$key] = $id;
     }
 }

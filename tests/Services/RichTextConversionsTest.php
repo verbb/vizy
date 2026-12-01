@@ -57,7 +57,7 @@ namespace {
         return compact('field', 'owner', 'layout', 'placement');
     }
 
-    function outboundVizyConversionFixture(string $html, bool $withBlock = false, bool $withDestination = true): array
+    function outboundVizyConversionFixture(string|array $html, bool $withBlock = false, bool $withDestination = true): array
     {
         $suffix = StringHelper::randomString(8);
         $field = new VizyField([
@@ -87,7 +87,8 @@ namespace {
 
         $tab->setElements($elements);
         expect(Craft::$app->fields->saveLayout($layout))->toBeTrue();
-        $document = Vizy::$plugin->getHtmlImporter()->convert($html, $field)->document()->toArray();
+        // A document array stores nodes that the field's default Editor Config can't import.
+        $document = is_array($html) ? $html : Vizy::$plugin->getHtmlImporter()->convert($html, $field)->document()->toArray();
 
         if ($withBlock) {
             // This row outlives the test, and whole-site content scans reject a
@@ -315,6 +316,54 @@ namespace {
             ->and($plan['content']['samples'][0]['elementLabel'])->toBe('Untitled entry')
             ->and($plan['content']['samples'][0]['elementUrl'])->toBeString()
             ->and($plan['content']['samples'][0]['siteName'])->toBe('Plugin Tests');
+    });
+
+    it('separates table cells when copying Vizy content to Plain Text', function() {
+        $fixture = outboundVizyConversionFixture('<table><tbody><tr><th>Name</th><th>Email</th></tr><tr><td>Jo Smith</td><td>jo@example.com</td></tr></tbody></table>');
+        $plan = Vizy::$plugin->getRichTextConversions()->analyzeFromVizy(
+            $fixture['field']->handle,
+            $fixture['destinationField']->handle,
+        );
+
+        expect($plan['content']['diagnosticCounts'])->toHaveKey('structure-flattened')
+            ->and($plan['content']['samples'][0]['destinationPreview'])->toBe("Name | Email\nJo Smith | jo@example.com");
+    });
+
+    it('numbers footnotes when copying Vizy content to Plain Text', function() {
+        $first = '12345678-1234-4234-8234-123456789012';
+        $second = '12345678-1234-4234-8234-123456789013';
+        $item = static fn(string $uid, string $text): array => [
+            'type' => 'footnoteItem',
+            'attrs' => ['footnoteUid' => $uid],
+            'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => $text]]]],
+        ];
+        $fixture = outboundVizyConversionFixture([
+            'type' => 'doc',
+            'attrs' => ['schemaVersion' => verbb\vizy\document\VizyDocument::CURRENT_SCHEMA_VERSION],
+            'content' => [
+                [
+                    'type' => 'paragraph',
+                    'content' => [
+                        ['type' => 'text', 'text' => 'Vizy is great'],
+                        ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $first, 'fallbackText' => 'See the docs.']],
+                        ['type' => 'text', 'text' => '. More text'],
+                        ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $second, 'fallbackText' => 'Second note here.']],
+                        ['type' => 'text', 'text' => '.'],
+                    ],
+                ],
+                [
+                    'type' => 'footnoteList',
+                    'content' => [$item($first, 'See the docs.'), $item($second, 'Second note here.')],
+                ],
+            ],
+        ]);
+        $plan = Vizy::$plugin->getRichTextConversions()->analyzeFromVizy(
+            $fixture['field']->handle,
+            $fixture['destinationField']->handle,
+        );
+
+        expect($plan['content']['samples'][0]['destinationPreview'])
+            ->toBe("Vizy is great[1]. More text[2].\n1. See the docs.\n2. Second note here.");
     });
 
     it('includes soft-deleted owners in outbound analysis', function() {

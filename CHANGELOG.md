@@ -23,6 +23,7 @@
 - Fixed SMS links not rendering on the front end or in GraphQL, including SMS links upgraded from Vizy 3. HTML imports and To Vizy conversions now keep SMS links instead of dropping them.
 - Fixed unlisted Vimeo videos in Media Embeds not playing, because their private link hash was dropped. YouTube embeds now also keep their start time and playlist.
 - Fixed entry revisions, and entries viewed by users who can’t edit them, failing to load in the control panel when a block’s Block Type template didn’t exist.
+- Fixed copies from Vizy to Plain Text running table cells together and splicing each footnote into its sentence. Table cells are now separated with “|”, and footnotes are numbered and listed at the end.
 
 ## 4.1.1 - 2026-11-30
 
