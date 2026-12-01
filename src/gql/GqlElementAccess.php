@@ -6,6 +6,7 @@ use craft\base\ElementInterface;
 use craft\elements\Asset;
 use craft\elements\Category;
 use craft\elements\Entry;
+use craft\elements\User;
 use craft\helpers\Gql as GqlHelper;
 
 use yii\base\InvalidConfigException;
@@ -60,6 +61,15 @@ final class GqlElementAccess
             return false;
         }
 
+        // A user-bound schema (OAuth or a personal access token) must also respect
+        // the user's own view permissions, such as View peer entries, the same as
+        // Craft's own element queries and relation fields do for that schema.
+        $user = self::_schemaUser();
+
+        if ($user !== null && !Craft::$app->getElements()->canView($element, $user)) {
+            return false;
+        }
+
         try {
             $site = Craft::$app->getSites()->getSiteById($element->siteId);
 
@@ -71,6 +81,7 @@ final class GqlElementAccess
                 if (!GqlHelper::canQueryAssets()) {
                     return false;
                 }
+
                 $volume = $element->getVolume();
 
                 return GqlHelper::isSchemaAwareOf('volumes.' . $volume->uid);
@@ -109,6 +120,7 @@ final class GqlElementAccess
                 if (!GqlHelper::canQueryCategories()) {
                     return false;
                 }
+
                 $group = $element->getGroup();
 
                 return GqlHelper::isSchemaAwareOf('categorygroups.' . $group->uid);
@@ -130,5 +142,22 @@ final class GqlElementAccess
         } catch (\Throwable) {
             return false;
         }
+    }
+
+
+    // Private Methods
+    // =========================================================================
+
+    private static function _schemaUser(): ?User
+    {
+        try {
+            $schema = Craft::$app->getGql()->getActiveSchema();
+        } catch (\Throwable) {
+            return null;
+        }
+
+        // Schemas can only be bound to a user from Craft 5.12. Token and public
+        // schemas have no user, so their schema scope alone decides access.
+        return $schema->user ?? null;
     }
 }
