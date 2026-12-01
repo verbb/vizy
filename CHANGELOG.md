@@ -8,6 +8,7 @@
 
 ### Changed
 - Blocks whose Block Type template doesn’t exist are now skipped with a logged warning, as in Vizy 3, instead of the page failing to render. Templates passed to `render()` in the `blockTemplates` option must still exist.
+- Improved rendering performance for content upgraded from Vizy 3 that links to the same entry, asset or category several times.
 
 ### Fixed
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))

@@ -1,6 +1,7 @@
 <?php
 namespace verbb\vizy\base;
 
+use verbb\vizy\Vizy;
 use verbb\vizy\document\VizyDocument;
 use verbb\vizy\fields\VizyField;
 
@@ -42,6 +43,7 @@ final class RenderContext
     // =========================================================================
 
     private array $_elements = [];
+    private array $_refUrls = [];
     private ?array $_footnoteNumbers = null;
 
 
@@ -71,6 +73,23 @@ final class RenderContext
         }
 
         return $this->_elements[$key];
+    }
+
+    /**
+     * Upgraded Vizy 3 links keep their ref tag inside a URL value, so each occurrence
+     * would otherwise run its own `parseRefs()` query. Repeats of one value share a
+     * lookup for this render pass only, like `elementByUid()`.
+     */
+    public function parseRefUrl(string $value, ?int $siteId): ?string
+    {
+        $key = ($siteId ?? '') . ':' . $value;
+
+        if (!array_key_exists($key, $this->_refUrls)) {
+            $parsed = Vizy::$plugin->getRefTags()->parse($value, $siteId);
+            $this->_refUrls[$key] = is_string($parsed) ? $parsed : null;
+        }
+
+        return $this->_refUrls[$key];
     }
 
     public function fieldOrNull(): ?VizyField

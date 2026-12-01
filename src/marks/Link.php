@@ -235,7 +235,9 @@ class Link extends Mark
         $legacyHref = $attrs['href'] ?? null;
 
         if (is_string($legacyHref) && $legacyHref !== '') {
-            $candidate = Vizy::$plugin->getRefTags()->parse($legacyHref, $siteId);
+            $candidate = $ctx !== null
+                ? $ctx->parseRefUrl($legacyHref, $siteId)
+                : Vizy::$plugin->getRefTags()->parse($legacyHref, $siteId);
         }
 
         if ($candidate === null || $candidate === '') {
@@ -251,7 +253,7 @@ class Link extends Mark
                     // V3 refs can include :url/transform suffixes or Craft's brace form.
                     // Keep resolving them at render time after href becomes semantic value.
                     default => preg_match('/(?:#|%23|\{)(?:entry|asset|category):\d+/', $value)
-                        ? Vizy::$plugin->getRefTags()->parse($value, $siteId)
+                        ? ($ctx !== null ? $ctx->parseRefUrl($value, $siteId) : Vizy::$plugin->getRefTags()->parse($value, $siteId))
                         // Preserve old content while correcting the schemeless
                         // host form that browsers otherwise treat as relative.
                         : (preg_match('/^www\./i', $value) ? 'https://' . $value : $value),
