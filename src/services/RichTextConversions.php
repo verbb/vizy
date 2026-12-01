@@ -677,7 +677,12 @@ final class RichTextConversions extends Component
             throw new RuntimeException("The Vizy field does not use the planned Editor Config '{$plan['editorConfig']}'.");
         }
 
-        $currentLocationMapHash = hash('sha256', Json::encode(Vizy::$plugin->getContent()->captureFieldLocations($plan['fieldUid'])));
+        // The plan was captured while the field was CKEditor or Redactor, so it had no Vizy schema of its
+        // own. Now that it's a Vizy field, a Block Type that places it makes its own schema reachable.
+        // Compare the map as the analysis saw it, so only real placement changes are refused.
+        $currentLocationMap = Vizy::$plugin->getContent()->captureFieldLocations($plan['fieldUid']);
+        unset($currentLocationMap['schemas'][$plan['fieldUid']]);
+        $currentLocationMapHash = hash('sha256', Json::encode($currentLocationMap));
 
         if (!hash_equals($plan['locationMapHash'], $currentLocationMapHash)) {
             throw new RuntimeException('The planned field placements have changed. Restore the reviewed Project Config or generate a new conversion plan.');

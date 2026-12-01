@@ -27,6 +27,7 @@
 - Fixed entry revisions, and entries viewed by users who can’t edit them, failing to load in the control panel when a block’s Block Type template didn’t exist.
 - Fixed copies from Vizy to Plain Text running table cells together and splicing each footnote into its sentence. Table cells are now separated with “|”, and footnotes are numbered and listed at the end.
 - Fixed copies from Vizy to CKEditor or Redactor storing Craft’s temporary image transform URL for images using a transform, which stopped working once the transform index was cleared. Copies now generate the transform and store its final URL.
+- Fixed To Vizy conversions always failing with “The planned field placements have changed” when the CKEditor or Redactor field was also used in a Block Type.
 
 ## 4.1.1 - 2026-11-30
 

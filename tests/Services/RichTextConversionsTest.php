@@ -477,6 +477,68 @@ namespace {
             ->and($replay['checkpoints'])->toBe(0);
     });
 
+    it('converts a field that is also placed in a Block Type and still detects placement changes', function() {
+        $fixture = richTextConversionFixture('<p>Hello</p>');
+        $layout = new FieldLayout(['uid' => StringHelper::UUID(), 'type' => verbb\vizy\elements\Block::class]);
+        $layout->setTabs([new FieldLayoutTab([
+            'layout' => $layout,
+            'name' => 'Content',
+            'elements' => [['type' => CustomField::class, 'fieldUid' => $fixture['field']->uid]],
+        ])]);
+        $blockType = new BlockType(['name' => 'Text block', 'handle' => 'textBlock' . StringHelper::randomString(8)]);
+        $blockType->setFieldLayout($layout);
+        expect(Vizy::$plugin->getBlockTypes()->saveBlockType($blockType))->toBeTrue();
+        $migrator = Craft::$app->getContentMigrator();
+        $originalMigrationPath = $migrator->migrationPath;
+        $migrationPath = Craft::$app->getPath()->getTempPath() . DIRECTORY_SEPARATOR . 'vizy-rich-text-' . StringHelper::randomString(12);
+        FileHelper::createDirectory($migrationPath);
+        $migrator->migrationPath = $migrationPath;
+
+        try {
+            $result = Vizy::$plugin->getRichTextConversions()->convert($fixture['field']->handle);
+            $analysis = $result['analysis'];
+            $applyPlan = [
+                'version' => 1,
+                'fieldUid' => $analysis['source']['fieldUid'],
+                'sourceType' => $analysis['source']['type'],
+                'editorConfig' => $analysis['target']['editorConfig'],
+                'editorConfigHash' => $analysis['target']['editorConfigHash'],
+                'locationMapHash' => $analysis['locationMapHash'],
+                'locationMap' => $analysis['locationMap'],
+                'planHash' => $analysis['planHash'],
+                'strict' => true,
+            ];
+            // Replaying the migration, as another environment does after Project Config, still matches.
+            $replay = Craft::$app->db->transaction(fn(): array => Vizy::$plugin->getRichTextConversions()->apply($applyPlan));
+            $rawContent = (new Query())->select('content')->from('{{%elements_sites}}')->where([
+                'elementId' => $fixture['owner']->id,
+                'siteId' => $fixture['owner']->siteId,
+            ])->scalar();
+            $rawContent = is_string($rawContent) ? Json::decode($rawContent) : (array)$rawContent;
+
+            expect(Craft::$app->getFields()->getFieldByUid($fixture['field']->uid))->toBeInstanceOf(VizyField::class)
+                ->and(Vizy::$plugin->getDocuments()->normalizeDetached($rawContent[$fixture['placement']->uid])->toArray()['type'])->toBe('doc')
+                ->and($replay['alreadyCanonical'])->toBe(1);
+
+            // A real placement change after the plan is still refused.
+            $blockType = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($blockType->uid);
+            $emptyLayout = new FieldLayout(['uid' => $blockType->getFieldLayout()->uid, 'type' => verbb\vizy\elements\Block::class]);
+            $emptyLayout->setTabs([new FieldLayoutTab(['layout' => $emptyLayout, 'name' => 'Content', 'elements' => []])]);
+            $blockType->setFieldLayout($emptyLayout);
+            expect(Vizy::$plugin->getBlockTypes()->saveBlockType($blockType))->toBeTrue();
+            expect(fn() => Craft::$app->db->transaction(fn(): array => Vizy::$plugin->getRichTextConversions()->apply($applyPlan)))
+                ->toThrow(RuntimeException::class, 'The planned field placements have changed');
+        } finally {
+            $migrator->migrationPath = $originalMigrationPath;
+            FileHelper::removeDirectory($migrationPath);
+            $savedBlockType = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($blockType->uid);
+
+            if ($savedBlockType) {
+                Vizy::$plugin->getBlockTypes()->deleteBlockType($savedBlockType, true);
+            }
+        }
+    });
+
     it('requires explicit acceptance before generating a lossy migration', function() {
         $fixture = richTextConversionFixture('<marquee>Legacy</marquee>');
 
