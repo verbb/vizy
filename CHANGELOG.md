@@ -14,6 +14,7 @@
 - Improved the performance of the Vizy 3 upgrade on large sites. The snapshot it takes before upgrading now loads only the elements that use the upgraded fields.
 - A Vizy field cleared of all content is now stored as empty, so `:empty:`, `:notempty:` and the “is empty” and “has a value” filters match it, as they do for Craft’s own fields. Fields cleared before this release need their entries resaved to match.
 - Cleared Number, Money and Range fields inside blocks now stay empty, as they do on an entry, instead of showing their Default Value on the front end, in GraphQL and in the control panel. Templates that relied on the default appearing for one of these cleared fields will now get an empty value. Other field types are unchanged.
+- Improved the performance of saving and autosaving Vizy content with images and blocks that have Assets fields, which looked up each asset several times per site.
 
 ### Deprecated
 - Deprecated `renderHtml()` and `renderNode()` on nodes from a Vizy field’s `all()` and `query()`. Use `render()` with node and mark templates instead.

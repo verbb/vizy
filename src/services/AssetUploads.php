@@ -39,6 +39,8 @@ final class AssetUploads extends Component
     private array $results = [];
     private bool $flushing = false;
     private mixed $moveAssetHandler = null;
+    // Asset lookups shared within one flush, finalization or retry. See `_discoverWork()`.
+    private ?array $lookups = null;
 
 
     // Public Methods
@@ -55,6 +57,7 @@ final class AssetUploads extends Component
         $this->results = [];
         $this->flushing = false;
         $this->moveAssetHandler = null;
+        $this->lookups = null;
     }
 
     public function defer(ElementInterface $owner, VizyField $field, VizyDocument $document): void
@@ -116,7 +119,17 @@ final class AssetUploads extends Component
             return $this->results[$this->_scopeKey($owner, $field)];
         }
 
-        $result = $this->_finalizeSnapshot($persistedSnapshot, [], $this->_sourceDraft($owner));
+        $ownsLookups = $this->lookups === null;
+        $this->lookups ??= [];
+
+        try {
+            $result = $this->_finalizeSnapshot($persistedSnapshot, [], $this->_sourceDraft($owner));
+        } finally {
+            if ($ownsLookups) {
+                $this->lookups = null;
+            }
+        }
+
         $this->results[$this->_scopeKey($owner, $field)] = $result;
 
         return $result;
@@ -134,7 +147,16 @@ final class AssetUploads extends Component
             return $this->_result('pending', (int)$batch->id, (int)$batch->attempts, [], (string)$batch->lastError);
         }
 
-        return $this->_execute($batch);
+        $ownsLookups = $this->lookups === null;
+        $this->lookups ??= [];
+
+        try {
+            return $this->_execute($batch);
+        } finally {
+            if ($ownsLookups) {
+                $this->lookups = null;
+            }
+        }
     }
 
     public function resultForOwner(ElementInterface $owner, VizyField $field): ?array
@@ -295,43 +317,98 @@ final class AssetUploads extends Component
 
     private function _discoverWork(VizyDocument $document, bool $includeRetained = false): array
     {
-        $work = [];
-        $requiresWork = [];
-        $owner = $document->owner();
+        $ownsLookups = $this->lookups === null;
+        $this->lookups ??= [];
 
-        // TipTap + Hosted Blocks — DocumentWalk enters Hosted Vizy placements.
-        foreach (\verbb\vizy\document\DocumentWalk::blocks($document, true) as $block) {
-            $layout = $block->blockType()?->getFieldLayout();
+        try {
+            $work = [];
+            $requiresWork = [];
+            $owner = $document->owner();
+            $slots = [];
+            $images = [];
 
-            if (!$layout) {
-                continue;
-            }
+            // Collect every Block Assets value and Image node first, so the Assets they
+            // reference are looked up together rather than once per occurrence.
+            // TipTap + Hosted Blocks — DocumentWalk enters Hosted Vizy placements.
+            foreach (\verbb\vizy\document\DocumentWalk::blocks($document, true) as $block) {
+                $layout = $block->blockType()?->getFieldLayout();
 
-            $doc = $block->document();
-
-            foreach ($layout->getCustomFieldElements() as $placement) {
-                $assetField = $placement->getField();
-
-                if (!$assetField instanceof Assets || !$block->hasRawFieldValue($placement->uid)) {
+                if (!$layout) {
                     continue;
                 }
 
-                $serialized = $assetField->serializeValue(
-                    $doc->blockElement($block)->getFieldValue($assetField->handle),
-                    $doc->blockElement($block),
-                );
+                foreach ($layout->getCustomFieldElements() as $placement) {
+                    $assetField = $placement->getField();
 
-                foreach (is_array($serialized) ? $serialized : [] as $assetId) {
-                    if (!is_numeric($assetId)) {
+                    if (!$assetField instanceof Assets || !$block->hasRawFieldValue($placement->uid)) {
                         continue;
                     }
 
-                    $policy = $this->_fieldPolicy($assetField);
+                    $slots[] = [
+                        'block' => $block,
+                        'field' => $assetField,
+                        'placementUid' => $placement->uid,
+                        'storedIds' => $this->_storedAssetIds($block->rawFieldValue($placement->uid)),
+                    ];
+                }
+            }
+
+            foreach (\verbb\vizy\document\DocumentWalk::tipTapNodes($document, true) as $visit) {
+                $node = $visit['node'];
+
+                if (($node['type'] ?? null) === 'image' && is_string($node['attrs']['assetUid'] ?? null)) {
+                    $images[] = [
+                        'uid' => $node['attrs']['assetUid'],
+                        'siteId' => $visit['document']->siteId(),
+                        'path' => $visit['path'],
+                    ];
+                }
+            }
+
+            // Each Assets value serializes to the IDs of the Assets that still exist, in order
+            // and once each. Values that aren't a plain list of IDs go through Craft's field.
+            $existingIds = $this->_existingAssetIds(array_merge([], ...array_filter(array_column($slots, 'storedIds'))));
+
+            foreach ($slots as $index => $slot) {
+                if ($slot['storedIds'] !== null) {
+                    $slots[$index]['ids'] = array_values(array_unique(array_filter(
+                        $slot['storedIds'],
+                        static fn(int $assetId) => isset($existingIds[$assetId]),
+                    )));
+
+                    continue;
+                }
+
+                $doc = $slot['block']->document();
+                $serialized = $slot['field']->serializeValue(
+                    $doc->blockElement($slot['block'])->getFieldValue($slot['field']->handle),
+                    $doc->blockElement($slot['block']),
+                );
+                $slots[$index]['ids'] = array_values(array_filter(is_array($serialized) ? $serialized : [], 'is_numeric'));
+            }
+
+            // Look up the Image node Assets, then which referenced Assets are temporary, and the
+            // Block Assets that might stay where they are, before deciding what needs work.
+            $imageAssets = $this->_assetsByUid($images);
+            $blockAssetIds = array_map('intval', array_merge([], ...array_column($slots, 'ids')));
+            $this->_temporaryAssetIds([
+                ...array_map(static fn(Asset $asset) => (int)$asset->id, array_values(array_filter($imageAssets))),
+                ...($includeRetained || !$owner ? [] : $blockAssetIds),
+            ]);
+
+            if (!$includeRetained && $owner) {
+                $this->_assetsById($blockAssetIds);
+            }
+
+            foreach ($slots as $slot) {
+                $policy = $this->_fieldPolicy($slot['field']);
+
+                foreach ($slot['ids'] as $assetId) {
                     $this->_addWork($work, (int)$assetId, null, $policy, [
                         'kind' => 'fieldPlacement',
-                        'blockUid' => $block->uid(),
-                        'placementUid' => $placement->uid,
-                        'path' => $block->path(),
+                        'blockUid' => $slot['block']->uid(),
+                        'placementUid' => $slot['placementUid'],
+                        'path' => $slot['block']->path(),
                     ]);
 
                     if (!$includeRetained && (!$owner || !$this->_canRetainExistingAsset((int)$assetId, $policy, $owner))) {
@@ -339,51 +416,174 @@ final class AssetUploads extends Component
                     }
                 }
             }
-        }
 
-        foreach (\verbb\vizy\document\DocumentWalk::tipTapNodes($document, true) as $visit) {
-            $node = $visit['node'];
+            foreach ($images as $image) {
+                $asset = $imageAssets[$image['siteId'] . '|' . $image['uid']] ?? null;
 
-            if (($node['type'] ?? null) !== 'image' || !is_string($node['attrs']['assetUid'] ?? null)) {
-                continue;
-            }
+                if ($asset instanceof Asset) {
+                    if ($this->_temporaryAssetIds([(int)$asset->id]) === []) {
+                        continue;
+                    }
 
-            $asset = Craft::$app->getElements()->getElementByUid(
-                $node['attrs']['assetUid'],
-                Asset::class,
-                $visit['document']->siteId(),
-            );
-
-            if ($asset instanceof Asset) {
-                $isTemporary = Craft::$app->getAssets()->createTempAssetQuery()->id($asset->id)->exists();
-
-                if (!$isTemporary) {
-                    continue;
+                    $this->_addWork($work, (int)$asset->id, $asset->uid, [
+                        'kind' => 'semanticPending',
+                    ], ['kind' => 'semanticImage', 'path' => $image['path']]);
+                    $requiresWork[(int)$asset->id] = true;
                 }
+            }
 
-                $this->_addWork($work, (int)$asset->id, $asset->uid, [
-                    'kind' => 'semanticPending',
-                ], ['kind' => 'semanticImage', 'path' => $visit['path']]);
-                $requiresWork[(int)$asset->id] = true;
+            // An existing Asset that every placement can keep where it is needs no
+            // finalization, so it neither registers a batch nor defers a draft.
+            if (!$includeRetained) {
+                $work = array_intersect_key($work, $requiresWork);
+            }
+
+            ksort($work);
+
+            return array_values($work);
+        } finally {
+            if ($ownsLookups) {
+                $this->lookups = null;
+            }
+        }
+    }
+
+    /**
+     * The Asset IDs stored in a Block Assets value, or null when it isn't a plain list of IDs,
+     * such as Vizy 3's JSON text, and needs Craft's field to normalize it.
+     */
+    private function _storedAssetIds(mixed $raw): ?array
+    {
+        if (!is_array($raw) || array_key_exists('data', $raw)) {
+            return null;
+        }
+
+        $ids = [];
+
+        // Craft drops empty values before it queries the rest.
+        foreach (array_filter($raw) as $value) {
+            if (!is_int($value) && !(is_string($value) && ctype_digit($value))) {
+                return null;
+            }
+
+            $ids[] = (int)$value;
+        }
+
+        return $ids;
+    }
+
+    /**
+     * Which of the IDs belong to Assets that a relation field still serializes: in any site
+     * and with any status, but not trashed, as `BaseRelationField::serializeValue()` queries.
+     */
+    private function _existingAssetIds(array $assetIds): array
+    {
+        $existing = $this->lookups['existing'] ?? [];
+        $missing = array_values(array_unique(array_diff($assetIds, array_keys($existing))));
+
+        if ($missing !== []) {
+            $found = array_flip(Asset::find()->id($missing)->drafts(null)->status(null)->site('*')->unique()->ids());
+
+            foreach ($missing as $assetId) {
+                $existing[$assetId] = isset($found[$assetId]);
+            }
+
+            $this->lookups['existing'] = $existing;
+        }
+
+        return array_filter(array_intersect_key($existing, array_flip($assetIds)));
+    }
+
+    /**
+     * The Assets with the given IDs, keyed by ID, found as `Assets::getAssetById()` finds them.
+     */
+    private function _assetsById(array $assetIds): array
+    {
+        $assets = $this->lookups['assets'] ?? [];
+        $missing = array_values(array_unique(array_diff($assetIds, array_keys($assets))));
+
+        if ($missing !== []) {
+            $found = Asset::find()
+                ->id($missing)
+                ->site('*')
+                ->preferSites([Craft::$app->getSites()->getCurrentSite()->id])
+                ->unique()
+                ->indexBy('id')
+                ->all();
+
+            foreach ($missing as $assetId) {
+                $assets[$assetId] = $found[$assetId] ?? null;
+            }
+
+            $this->lookups['assets'] = $assets;
+        }
+
+        return array_intersect_key($assets, array_flip($assetIds));
+    }
+
+    /**
+     * Image node Assets keyed by site ID and UID, found as `Elements::getElementByUid()` finds them.
+     */
+    private function _assetsByUid(array $images): array
+    {
+        $assets = $this->lookups['uids'] ?? [];
+        $missing = [];
+
+        foreach ($images as $image) {
+            if (!array_key_exists($image['siteId'] . '|' . $image['uid'], $assets)) {
+                $missing[(string)$image['siteId']]['siteId'] = $image['siteId'];
+                $missing[(string)$image['siteId']]['uids'][$image['uid']] = true;
             }
         }
 
-        // An existing Asset that every placement can keep where it is needs no
-        // finalization, so it neither registers a batch nor defers a draft.
-        if (!$includeRetained) {
-            $work = array_intersect_key($work, $requiresWork);
+        foreach ($missing as $site) {
+            $found = Asset::find()
+                ->siteId($site['siteId'])
+                ->status(null)
+                ->drafts(null)
+                ->provisionalDrafts(null)
+                ->revisions(null)
+                ->uid(array_keys($site['uids']))
+                ->indexBy('uid')
+                ->all();
+
+            foreach (array_keys($site['uids']) as $uid) {
+                $assets[$site['siteId'] . '|' . $uid] = $found[$uid] ?? null;
+            }
         }
 
-        ksort($work);
+        $this->lookups['uids'] = $assets;
+        $keys = array_map(static fn(array $image) => $image['siteId'] . '|' . $image['uid'], $images);
 
-        return array_values($work);
+        return array_intersect_key($assets, array_flip($keys));
+    }
+
+    /**
+     * Which of the IDs belong to temporary uploads.
+     */
+    private function _temporaryAssetIds(array $assetIds): array
+    {
+        $temporary = $this->lookups['temporary'] ?? [];
+        $missing = array_values(array_unique(array_diff($assetIds, array_keys($temporary))));
+
+        if ($missing !== []) {
+            $found = array_flip(Craft::$app->getAssets()->createTempAssetQuery()->id($missing)->ids());
+
+            foreach ($missing as $assetId) {
+                $temporary[$assetId] = isset($found[$assetId]);
+            }
+
+            $this->lookups['temporary'] = $temporary;
+        }
+
+        return array_filter(array_intersect_key($temporary, array_flip($assetIds)));
     }
 
     private function _canRetainExistingAsset(int $assetId, array $policy, ElementInterface $owner): bool
     {
-        $asset = Craft::$app->getAssets()->getAssetById($assetId);
+        $asset = $this->_assetsById([$assetId])[$assetId] ?? null;
 
-        if (!$asset || Craft::$app->getAssets()->createTempAssetQuery()->id($assetId)->exists()) {
+        if (!$asset || $this->_temporaryAssetIds([$assetId]) !== []) {
             return false;
         }
 
@@ -556,6 +756,11 @@ final class AssetUploads extends Component
                 } catch (Throwable $exception) {
                     $errors[] = "Asset {$item['assetId']}: {$exception->getMessage()}";
                 }
+            }
+
+            // Moves change where Assets are and whether they're temporary.
+            if ($work !== [] && $this->lookups !== null) {
+                $this->lookups = [];
             }
         }
 
@@ -774,6 +979,9 @@ final class AssetUploads extends Component
         $this->flushing = true;
         $failed = [];
         $error = null;
+        // The destination preflight, finalization and each site's registration share lookups.
+        $ownsLookups = $this->lookups === null;
+        $this->lookups ??= [];
 
         try {
             $preflightErrors = $this->_registrationDestinationConflicts($keys);
@@ -811,6 +1019,10 @@ final class AssetUploads extends Component
             }
         } finally {
             $this->flushing = false;
+
+            if ($ownsLookups) {
+                $this->lookups = null;
+            }
         }
 
         if ($error) {

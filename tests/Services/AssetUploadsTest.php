@@ -1106,3 +1106,88 @@ it('finalizes the author’s upload when another user publishes their new entry 
         ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeFalse()
         ->and($reloaded->folderPath)->toBe($draft->id . '/');
 });
+
+/**
+ * Queries Vizy's upload finalization runs for the owner, apart from its save: a canonical
+ * owner's registration flushed at the outer commit, or a draft's finalization.
+ */
+function assetUploadBudgetQueries(array $context, \craft\elements\Entry $owner, VizyDocument $document): int
+{
+    return \Tests\Support\Performance\QueryProfiler::profile(static function() use ($context, $owner, $document) {
+        if ($owner->getIsDraft()) {
+            return Vizy::$plugin->getAssetUploads()->finalizeDocument($document);
+        }
+
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        Vizy::$plugin->getAssetUploads()->defer($owner, $context['field'], $document);
+        $transaction->commit();
+
+        return Vizy::$plugin->getAssetUploads()->resultForOwner($owner, $context['field']);
+    })['queries'];
+}
+
+it('looks up the Assets in a document a fixed number of times, however many images and Block Assets it has', function() {
+    $context = assetUploadTestContext('Budget');
+    $root = Craft::$app->getAssets()->getRootFolderByVolumeId(AssetSpikeFixture::volume()->id);
+    $assets = [];
+
+    for ($i = 0; $i < 6; $i++) {
+        $asset = AssetSpikeFixture::createTempAsset("budget-{$i}.txt", "budget {$i}");
+        expect(Craft::$app->getAssets()->moveAsset($asset, $root))->toBeTrue();
+        $assets[] = $asset;
+    }
+
+    // Existing Assets that can stay where they are, each referenced many times.
+    $document = static function(\craft\elements\Entry $owner, int $images, int $blocks) use ($context, $assets): VizyDocument {
+        $content = [];
+
+        for ($i = 0; $i < $blocks; $i++) {
+            $content[] = ['type' => 'vizyBlock', 'attrs' => [
+                'blockUid' => "budget-block-{$i}",
+                'blockTypeUid' => $context['type']->uid,
+                'enabled' => true,
+                'fieldSlots' => [$context['placementUid'] => [$assets[$i % count($assets)]->id]],
+            ]];
+        }
+
+        for ($i = 0; $i < $images; $i++) {
+            $content[] = ['type' => 'image', 'attrs' => ['assetUid' => $assets[$i % count($assets)]->uid]];
+        }
+
+        return (new DocumentParser())->parse([
+            'type' => 'doc',
+            'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+            'content' => $content,
+        ], $owner, $context['field']);
+    };
+
+    $owner = $context['owner'];
+    $draft = clone $owner;
+    $draft->draftId = 987658;
+    [$siteA, $siteB] = VizyFixtureFactory::ensureSites(2);
+    $otherSite = clone $owner;
+    $otherSite->siteId = $owner->siteId === $siteA->id ? $siteB->id : $siteA->id;
+    $batches = (int)\verbb\vizy\records\AssetUploadBatch::find()->count();
+
+    $canonicalSmall = assetUploadBudgetQueries($context, $owner, $document($owner, 1, 1));
+    $canonicalLarge = assetUploadBudgetQueries($context, $owner, $document($owner, 40, 20));
+    $draftSmall = assetUploadBudgetQueries($context, $draft, $document($draft, 1, 1));
+    $draftLarge = assetUploadBudgetQueries($context, $draft, $document($draft, 40, 20));
+
+    // Two sites' registrations in one transaction share the lookups that don't depend on the site.
+    $twoSites = \Tests\Support\Performance\QueryProfiler::profile(static function() use ($context, $owner, $otherSite, $document) {
+        $transaction = Craft::$app->getDb()->beginTransaction();
+        Vizy::$plugin->getAssetUploads()->defer($owner, $context['field'], $document($owner, 40, 20));
+        Vizy::$plugin->getAssetUploads()->defer($otherSite, $context['field'], $document($otherSite, 40, 20));
+        $transaction->commit();
+    })['queries'];
+
+    expect($canonicalLarge)->toBe($canonicalSmall)
+        ->and($canonicalSmall)->toBeLessThanOrEqual(4)
+        ->and($draftLarge)->toBe($draftSmall)
+        ->and($draftSmall)->toBeLessThanOrEqual(4)
+        ->and($twoSites)->toBeLessThanOrEqual($canonicalLarge + 2)
+        // Assets that can stay where they are still register no batch (#394).
+        ->and(Vizy::$plugin->getAssetUploads()->resultForOwner($owner, $context['field']))->toMatchArray(['status' => 'complete', 'batchId' => null])
+        ->and((int)\verbb\vizy\records\AssetUploadBatch::find()->count())->toBe($batches);
+});
