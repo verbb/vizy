@@ -29,7 +29,7 @@ Provide a file system path for a collection of SVG icons. These are available fo
 
 **Type:** `string` · **Default:** `'@webroot/vizy-block-previews/'`
 
-Folder of Block Type preview images (`png`, `jpg`, `jpeg`, `webp`, `gif`). Block Types store a relative path under this folder in Project Config (portable across environments — not Craft assets). Accepts environment variables or aliases.
+Folder of Block Type preview images (`png`, `jpg`, `jpeg`, `webp`, `gif`). Block Types store a relative path under this folder in Project Config (portable across environments — not Craft assets). Accepts environment variables or aliases. Images can be in the folder or one subfolder below it, and their names can only use letters, numbers, dots, dashes and underscores. Other images aren’t offered.
 :::
 
 ::: reference

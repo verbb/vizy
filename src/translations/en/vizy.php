@@ -316,6 +316,7 @@ return [
   'Select an appropriate icon for the block type.' => 'Select an appropriate icon for the block type.',
   'Set a colour used to differentiate this block type while authoring.' => 'Set a colour used to differentiate this block type while authoring.',
   'Color must be a hex value like #3b82f6.' => 'Color must be a hex value like #3b82f6.',
+  '“{file}” can’t be used as a preview image. Rename it using only letters, numbers, dots, dashes and underscores.' => '“{file}” can’t be used as a preview image. Rename it using only letters, numbers, dots, dashes and underscores.',
   '“{handle}” can’t be used as a Block Type field handle, because Vizy’s GraphQL fields use it.' => '“{handle}” can’t be used as a Block Type field handle, because Vizy’s GraphQL fields use it.',
   'Define what type of fields this block type has.' => 'Define what type of fields this block type has.',
   'Select the behaviour for picking block types for the field.' => 'Select the behaviour for picking block types for the field.',

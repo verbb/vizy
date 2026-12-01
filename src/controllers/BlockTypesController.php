@@ -236,7 +236,10 @@ class BlockTypesController extends Controller
         $blockType->handle = (string)$this->request->getBodyParam('handle', '');
         $blockType->icon = $this->request->getBodyParam('icon') ?: null;
         $blockType->template = $this->request->getBodyParam('template') ?: null;
-        $blockType->previewImage = BlockType::normalizePreviewImage($this->request->getBodyParam('previewImage'));
+        // An unusable name is kept so validation reports it, rather than clearing the image.
+        $previewImage = $this->request->getBodyParam('previewImage');
+        $blockType->previewImage = BlockType::normalizePreviewImage($previewImage)
+            ?? (is_string($previewImage) && trim($previewImage) !== '' ? $previewImage : null);
         $blockType->color = BlockType::normalizeColor($this->request->getBodyParam('color'));
 
         $layoutConfig = Json::decodeIfJson($this->request->getBodyParam('fieldLayout')) ?? [];
@@ -245,6 +248,7 @@ class BlockTypesController extends Controller
         if ($existing?->getFieldLayout()?->uid) {
             $layoutConfig['uid'] ??= $existing->getFieldLayout()->uid;
         }
+
         $blockType->setFieldLayout(FieldLayout::createFromConfig($layoutConfig));
 
         return $blockType;

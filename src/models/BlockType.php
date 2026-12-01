@@ -91,6 +91,7 @@ final class BlockType extends Model
         if (!is_string($value)) {
             return null;
         }
+
         $value = str_replace('\\', '/', trim($value));
         $value = ltrim($value, '/');
 
@@ -203,6 +204,15 @@ final class BlockType extends Model
             [['uid', 'name', 'handle'], 'required'],
             [['uid'], 'match', 'pattern' => '/^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i'],
             [['handle'], 'match', 'pattern' => '/^[a-zA-Z][a-zA-Z0-9_]*$/'],
+            [['previewImage'], function(): void {
+                if ($this->previewImage === null || self::normalizePreviewImage($this->previewImage) !== null) {
+                    return;
+                }
+
+                $this->addError('previewImage', Craft::t('vizy', '“{file}” can’t be used as a preview image. Rename it using only letters, numbers, dots, dashes and underscores.', [
+                    'file' => $this->previewImage,
+                ]));
+            }],
             [['color'], function(): void {
                 if ($this->color === null) {
                     return;

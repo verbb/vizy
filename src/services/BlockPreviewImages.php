@@ -50,9 +50,14 @@ class BlockPreviewImages extends Component
 
         $items = [];
 
+        // Only names a Block Type can store are offered. Anything else would show a broken
+        // thumbnail, and saving it would be refused.
         foreach ($this->_filesIn($root) as $filepath) {
             $value = pathinfo($filepath, PATHINFO_BASENAME);
-            $items[] = $this->_entry($value, $filepath);
+
+            if ($this->normalizeValue($value) === $value) {
+                $items[] = $this->_entry($value, $filepath);
+            }
         }
 
         foreach (FileHelper::findDirectories($root, ['recursive' => false]) as $folder) {
@@ -64,7 +69,10 @@ class BlockPreviewImages extends Component
 
             foreach ($this->_filesIn($folder) as $filepath) {
                 $value = $subdir . '/' . pathinfo($filepath, PATHINFO_BASENAME);
-                $items[] = $this->_entry($value, $filepath);
+
+                if ($this->normalizeValue($value) === $value) {
+                    $items[] = $this->_entry($value, $filepath);
+                }
             }
         }
 
@@ -195,6 +203,7 @@ class BlockPreviewImages extends Component
         if (!is_string($value)) {
             return null;
         }
+
         $value = str_replace('\\', '/', trim($value));
         $value = ltrim($value, '/');
 
@@ -229,8 +238,10 @@ class BlockPreviewImages extends Component
     private function _filesIn(string $dir): array
     {
         try {
+            // Case-insensitive, as `resolveAbsolutePath()` is, so `Hero.PNG` is listed too.
             return FileHelper::findFiles($dir, [
                 'only' => self::EXTENSIONS,
+                'caseSensitive' => false,
                 'recursive' => false,
             ]);
         } catch (\Throwable) {
