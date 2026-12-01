@@ -967,3 +967,30 @@ it('still refuses new links to entries that are unavailable over MCP', function(
         ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'fixed', 'siteUid' => $f['siteB']->uid],
     ]],
 ]);
+
+it('saves a line break inside a link to a trashed entry over MCP and refuses a new link to it', function() {
+    mcpSkipBeforeCraft512();
+    $target = VizyFixtureFactory::entry('MCP trashed target');
+    $link = ['type' => 'link', 'attrs' => ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current']];
+    $f = [
+        'field' => VizyFixtureFactory::vizyField(),
+        'owner' => VizyFixtureFactory::entry('MCP split link owner', Json::encode(mcpLinkDocument($link['attrs'], 'Read the report'))),
+    ];
+    expect(Craft::$app->getElements()->deleteElement($target))->toBeTrue();
+    $paragraph = static fn(array $content) => ['type' => 'paragraph', 'content' => $content];
+    $document = static fn(array $content) => ['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => $content];
+    $split = $paragraph([
+        ['type' => 'text', 'text' => 'Read the '],
+        ['type' => 'text', 'text' => 'Read the ', 'marks' => [$link]],
+        ['type' => 'hardBreak'],
+        ['type' => 'text', 'text' => 'report', 'marks' => [$link]],
+    ]);
+
+    $saved = mcpUpdate($f, AssetSpikeFixture::ensureAdminUser(), $document([$split]));
+    expect(json_encode($saved->getFieldValue($f['field']->handle)->toArray()))->toContain('hardBreak');
+
+    expect(fn() => mcpUpdate($f, AssetSpikeFixture::ensureAdminUser(), $document([
+        $split,
+        $paragraph([['type' => 'text', 'text' => 'Copied report', 'marks' => [$link]]]),
+    ])))->toThrow(ToolCallException::class, 'unavailable for this field or user');
+});

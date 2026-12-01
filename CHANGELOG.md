@@ -38,6 +38,7 @@
 - Fixed Vizy 3 templates that render each node with `node.renderHtml()` from `all()` or `query()` showing nothing for those nodes, or failing in devMode.
 - Fixed editing content upgraded from Vizy 3 removing image transforms, classes and data attributes added by Vizy 3 custom formatting, and table column widths, which changed how the content looked on the front end.
 - Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” on multi-site installs, when a Vizy field linked to an entry in a section that isn’t enabled for every site. New `#entry:` links fixed to a site the entry isn’t in are now refused in the site being saved.
+- Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” after adding a line break, footnote or emoji inside a link to an element the author can’t select, such as a deleted entry.
 
 ## 4.1.1 - 2026-11-30
 

@@ -27,6 +27,14 @@ use Throwable;
  */
 final class SemanticReferences extends Component
 {
+    // Constants
+    // =========================================================================
+
+    // Inline nodes that Shift+Enter, the Footnote button and the Emoji picker
+    // insert without the surrounding link mark.
+    private const LINK_RUN_ATOMS = ['hardBreak', 'emoji', 'footnoteReference'];
+
+
     // Public Methods
     // =========================================================================
 
@@ -146,12 +154,17 @@ final class SemanticReferences extends Component
 
             // Formatting part of a link's text splits it across sibling text
             // nodes. Count that run as one link so it stays grandfathered.
-            $continuedLinks = $previousLinks !== null
+            $continues = $previousLinks !== null
                 && $previousLinks['document'] === $owningDocument
-                && $previousLinks['path'] === $this->_previousSiblingPath($visit['path'])
-                ? $previousLinks['links']
-                : [];
-            $previousLinks = ['document' => $owningDocument, 'path' => $visit['path'], 'links' => $links];
+                && $previousLinks['path'] === $this->_previousSiblingPath($visit['path']);
+            $continuedLinks = $continues ? $previousLinks['links'] : [];
+
+            // An unmarked line break, emoji or footnote inside a link's text
+            // also splits it, so the run carries on past it to the next node.
+            $runLinks = $links === [] && $continues && in_array($node['type'] ?? null, self::LINK_RUN_ATOMS, true)
+                ? $continuedLinks
+                : $links;
+            $previousLinks = ['document' => $owningDocument, 'path' => $visit['path'], 'links' => $runLinks];
 
             if (!$field instanceof VizyField) {
                 continue;

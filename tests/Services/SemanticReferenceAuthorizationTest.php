@@ -179,6 +179,100 @@ it('keeps a historical link grandfathered when formatting splits its text', func
         ->toContain('unavailable for this field or user');
 });
 
+it('keeps a historical link grandfathered when an inline node splits its text', function(Closure $atom) {
+    $target = VizyFixtureFactory::entry('Trashed split link target');
+    $other = VizyFixtureFactory::entry('Trashed other link target');
+    expect(Craft::$app->getElements()->deleteElement($target))->toBeTrue()
+        ->and(Craft::$app->getElements()->deleteElement($other))->toBeTrue();
+    $field = semanticReferenceField(StringHelper::UUID());
+    $owner = semanticReferenceOwner();
+    $link = ['type' => 'link', 'attrs' => ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current']];
+    $otherLink = ['type' => 'link', 'attrs' => ['type' => 'entry', 'targetUid' => $other->uid, 'siteMode' => 'current']];
+    $text = static fn(string $text, array $marks = []) => ['type' => 'text', 'text' => $text, ...($marks ? ['marks' => $marks] : [])];
+    $paragraph = static fn(array $content) => ['type' => 'paragraph', 'content' => $content];
+    $baseline = semanticReferenceDocument($field, $owner, [$paragraph([
+        $text('Read the report', [$link]),
+        $text(' today.'),
+    ])]);
+    $errors = function(array $content) use ($field, $owner, $baseline): string {
+        // Each footnote reference needs its definition.
+        $definitions = [];
+
+        foreach ($content as $block) {
+            foreach ($block['content'] ?? [] as $inline) {
+                if ($inline['type'] === 'footnoteReference') {
+                    $definitions[] = [
+                        'type' => 'footnoteItem',
+                        'attrs' => ['footnoteUid' => $inline['attrs']['footnoteUid']],
+                        'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Source']]]],
+                    ];
+                }
+            }
+        }
+
+        if ($definitions) {
+            $content[] = ['type' => 'footnoteList', 'content' => $definitions];
+        }
+
+        $owner->clearErrors();
+        $owner->testFieldValue = semanticReferenceDocument($field, $owner, $content);
+        $field->validateBlocks($owner, $baseline);
+
+        return implode(' ', $owner->getErrors($field->handle));
+    };
+
+    Craft::$app->getUser()->setIdentity(semanticReferenceActor());
+
+    // Shift+Enter, the Footnote button and the Emoji picker insert their node without the link mark.
+    expect($errors([$paragraph([$text('Read the ', [$link]), $atom(), $text('report', [$link]), $text(' today.')])]))
+        ->not->toContain('unavailable')
+        ->and($errors([$paragraph([$text('Read the ', [$link]), $atom(), $atom(), $text('report', [$link])])]))
+        ->not->toContain('unavailable');
+
+    // A second link to the same element is still new, wherever it is.
+    expect($errors([$paragraph([$text('Read the report', [$link]), $text(' and '), $atom(), $text('again', [$link])])]))
+        ->toContain('unavailable')
+        ->and($errors([$paragraph([$text('Read the report', [$link])]), $paragraph([$atom(), $text('Copied', [$link])])]))
+        ->toContain('unavailable')
+        ->and($errors([$paragraph([$text('Read the report', [$link]), $atom(), $text('elsewhere', [$otherLink])])]))
+        ->toContain('unavailable');
+})->with([
+    'a line break' => [fn() => ['type' => 'hardBreak']],
+    'an emoji' => [fn() => ['type' => 'emoji', 'attrs' => ['name' => 'smile', 'emoji' => '😄']]],
+    'a footnote' => [fn() => ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => StringHelper::UUID(), 'fallbackText' => 'Source']]],
+]);
+
+it('saves a line break inside a link to an unavailable entry and refuses a new link to it', function() {
+    $target = VizyFixtureFactory::entry('Trashed saved link target');
+    $field = VizyFixtureFactory::vizyField();
+    $link = ['type' => 'link', 'attrs' => ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current']];
+    $paragraph = static fn(array $content) => ['type' => 'paragraph', 'content' => $content];
+    $document = static fn(array $content) => ['type' => 'doc', 'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION], 'content' => $content];
+    $owner = VizyFixtureFactory::entry('Split link owner', json_encode($document([$paragraph([
+        ['type' => 'text', 'text' => 'Read the report', 'marks' => [$link]],
+    ])])));
+    expect(Craft::$app->getElements()->deleteElement($target))->toBeTrue();
+    $save = function(array $content) use ($owner, $field, $document): Entry {
+        \verbb\vizy\Vizy::$plugin->getContentBaselines()->clear();
+        $entry = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)->one();
+        $entry->setFieldValue($field->handle, $document($content));
+        $entry->setScenario(Entry::SCENARIO_LIVE);
+        Craft::$app->getElements()->saveElement($entry);
+
+        return $entry;
+    };
+    $split = $paragraph([
+        ['type' => 'text', 'text' => 'Read the ', 'marks' => [$link]],
+        ['type' => 'hardBreak'],
+        ['type' => 'text', 'text' => 'report', 'marks' => [$link]],
+    ]);
+
+    expect($save([$split])->getErrors())->toBe([]);
+
+    $copied = $save([$split, $paragraph([['type' => 'text', 'text' => 'Copied report', 'marks' => [$link]]])]);
+    expect(implode(' ', $copied->getErrors($field->handle)))->toContain('unavailable for this field or user');
+});
+
 it('requires each Asset permission override independently', function() {
     [$asset, $volume] = semanticReferenceAsset('override-image.txt');
     $field = semanticReferenceField($volume->uid);
