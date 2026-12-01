@@ -138,10 +138,23 @@ class ContentController extends Controller
             return false;
         }
 
-        $blockType = $vizyField->getBlockTypeByIdOrHandle($blockTypeId);
+        // Vizy 3 Block Type IDs (`type-…`) only resolve through the field's legacy schema map. It also
+        // lists the field keys the Vizy 3 converter accepts, and any other key stops the content loading.
+        $legacyMapping = is_string($blockTypeId) ? ($vizyField->getLegacySchemaMap()[$blockTypeId] ?? null) : null;
+        $acceptedKeys = null;
+
+        if (is_string($legacyMapping['blockTypeUid'] ?? null)) {
+            $blockType = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($legacyMapping['blockTypeUid']);
+            $acceptedKeys = is_array($legacyMapping['placementUids'] ?? null) ? $legacyMapping['placementUids'] : [];
+        } else {
+            $blockType = $vizyField->getBlockTypeByIdOrHandle($blockTypeId);
+        }
+
         $fieldLayout = $blockType?->getFieldLayout();
 
         if (!$fieldLayout) {
+            $this->stdout("Skipped {$path}, because its Block Type “{$blockTypeId}” can’t be found." . PHP_EOL, Console::FG_YELLOW);
+
             return false;
         }
 
@@ -152,26 +165,64 @@ class ContentController extends Controller
         $fields = &$node['attrs']['values']['content']['fields'];
 
         foreach (array_keys($fields) as $handleOrUid) {
+            $handleOrUid = (string)$handleOrUid;
+
+            // An empty value an earlier repair replaced is gone.
+            if (!array_key_exists($handleOrUid, $fields)) {
+                continue;
+            }
+
             $fieldValue = &$fields[$handleOrUid];
             $fieldPath = $path . '.attrs.values.content.fields.' . $handleOrUid;
-            $field = $this->_fieldForContentKey($fieldLayout, $handleOrUid);
 
-            if (!$field && str_contains($handleOrUid, '-') && !isset($this->_fieldUidHandleMap[$handleOrUid]) && $fieldValue) {
+            if ($acceptedKeys !== null) {
+                // A key Vizy 3 matched by the field's own UID still isn't accepted, so it needs repairing too.
+                $placementUid = $acceptedKeys[$handleOrUid] ?? null;
+                $field = is_string($placementUid) ? $this->_fieldForContentKey($fieldLayout, $placementUid) : null;
+                $unmatched = !is_string($placementUid);
+            } else {
+                $field = $this->_fieldForContentKey($fieldLayout, $handleOrUid);
+                $unmatched = !$field && !isset($this->_fieldUidHandleMap[$handleOrUid]);
+            }
+
+            if ($unmatched && str_contains($handleOrUid, '-') && $fieldValue) {
                 $selectedHandle = $this->_promptForFieldHandle($handleOrUid, $fieldValue, $fieldLayout, $fieldPath);
+                $newKey = $selectedHandle ? $this->_contentKeyForHandle($fieldLayout, $selectedHandle, $acceptedKeys) : null;
 
-                if ($selectedHandle) {
+                // Never overwrite a value the Block already holds for the chosen field.
+                if ($newKey !== null && $this->_hasValueForKey($fields, $newKey, $acceptedKeys)) {
+                    $this->stdout("Skipped {$fieldPath}, because the Block already has a value for “{$selectedHandle}”." . PHP_EOL, Console::FG_YELLOW);
+                    $newKey = null;
+                } elseif ($newKey === null && $selectedHandle) {
+                    $this->stdout("Skipped {$fieldPath}, because “{$selectedHandle}” isn’t a field this Vizy 3 Block can store a value for." . PHP_EOL, Console::FG_YELLOW);
+                } elseif ($newKey === null) {
+                    $this->stdout("Skipped {$fieldPath}, because no field was chosen for it." . PHP_EOL, Console::FG_YELLOW);
+                }
+
+                if ($newKey !== null) {
                     $field = $fieldLayout->getFieldByHandle($selectedHandle);
-                    $fields[$selectedHandle] = $fieldValue;
+
+                    // Any empty value for the same placement gives way, as the converter accepts only one key.
+                    foreach (array_keys($fields) as $existingKey) {
+                        if ($acceptedKeys !== null && $existingKey !== $newKey && $existingKey !== $handleOrUid
+                            && ($acceptedKeys[$existingKey] ?? null) === $acceptedKeys[$newKey]) {
+                            unset($fields[$existingKey]);
+                        }
+                    }
+
+                    $fields[$newKey] = $fieldValue;
                     unset($fields[$handleOrUid]);
 
                     $this->stdout('Updating field content for ' . $fieldPath . PHP_EOL, Console::FG_GREEN);
                     $this->stdout('Field content: ' . $this->_previewFieldContent($fieldValue) . PHP_EOL, Console::FG_GREEN);
 
-                    $handleOrUid = $selectedHandle;
+                    $handleOrUid = $newKey;
                     $fieldPath = $path . '.attrs.values.content.fields.' . $handleOrUid;
                     $fieldValue = &$fields[$handleOrUid];
                     $modified = true;
                 }
+            } elseif ($unmatched && $acceptedKeys !== null) {
+                $this->stdout("Skipped {$fieldPath}, because it doesn’t match a field in the Block Type and can’t be repaired by this command." . PHP_EOL, Console::FG_YELLOW);
             }
 
             if ($field instanceof VizyField) {
@@ -230,6 +281,50 @@ class ContentController extends Controller
         }
 
         return null;
+    }
+
+    /**
+     * The key to store a chosen field's value under. A Vizy 3 Block needs a key its legacy schema map
+     * accepts, which is the placement's handle or, if the handle has changed since, its Vizy 3 placement UID.
+     */
+    private function _contentKeyForHandle($fieldLayout, string $handle, ?array $acceptedKeys): ?string
+    {
+        if ($acceptedKeys === null) {
+            return $handle;
+        }
+
+        $placementUid = $fieldLayout->getFieldByHandle($handle)?->layoutElement?->uid;
+
+        if (!is_string($placementUid)) {
+            return null;
+        }
+
+        if (($acceptedKeys[$handle] ?? null) === $placementUid) {
+            return $handle;
+        }
+
+        $key = array_search($placementUid, $acceptedKeys, true);
+
+        return is_string($key) ? $key : null;
+    }
+
+    /**
+     * Whether the Block already holds a value for the key's field. A null or empty string counts as
+     * no value, so the repair can fill it.
+     */
+    private function _hasValueForKey(array $fields, string $key, ?array $acceptedKeys): bool
+    {
+        foreach ($fields as $existingKey => $value) {
+            // Other accepted keys can hold the same placement's value.
+            $samePlacement = (string)$existingKey === $key
+                || ($acceptedKeys !== null && ($acceptedKeys[$existingKey] ?? null) === $acceptedKeys[$key]);
+
+            if ($samePlacement && $value !== null && $value !== '') {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function _promptForFieldHandle(string $uid, mixed $fieldValue, $fieldLayout, string $path): ?string

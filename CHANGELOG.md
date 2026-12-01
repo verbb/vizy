@@ -29,6 +29,7 @@
 - Fixed copies from Vizy to CKEditor or Redactor storing Craft’s temporary image transform URL for images using a transform, which stopped working once the transform index was cleared. Copies now generate the transform and store its final URL.
 - Fixed To Vizy conversions always failing with “The planned field placements have changed” when the CKEditor or Redactor field was also used in a Block Type.
 - Fixed content upgraded from Vizy 3 failing to load when an iframe’s URL started with “//”, had spaces around it, had no “https://” or was missing. Iframes with a URL that isn’t http or https are kept as unsupported content and no longer render.
+- Fixed `vizy/content/fix-vizy-block-field-uids` not finding Blocks in content upgraded from Vizy 3, so it couldn’t repair values keyed by an old field UID. The command now reports values it skips, and never overwrites a value the Block already has.
 
 ## 4.1.1 - 2026-11-30
 
