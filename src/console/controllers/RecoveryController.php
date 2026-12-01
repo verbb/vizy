@@ -17,6 +17,7 @@ final class RecoveryController extends Controller
     public function actionIndex(?int $ownerId = null): int
     {
         $this->stdout(Json::encode(Vizy::$plugin->getContentRecovery()->records($ownerId), JSON_PRETTY_PRINT) . "\n");
+
         return ExitCode::OK;
     }
 
@@ -25,15 +26,24 @@ final class RecoveryController extends Controller
     {
         Vizy::$plugin->getContentRecovery()->restore($id);
         $this->stdout("Restored Vizy recovery record {$id}.\n");
+
         return ExitCode::OK;
     }
 
-    /** Removes old automatic save snapshots while retaining operation checkpoints. */
+    /** Removes old automatic save snapshots, and those of deleted owners, while retaining operation checkpoints. */
     public function actionPrune(int $keep = 10, ?int $ownerId = null): int
     {
-        $deleted = Vizy::$plugin->getContentRecovery()->pruneAutomatic($keep, $ownerId);
+        $recovery = Vizy::$plugin->getContentRecovery();
+        $deleted = $recovery->pruneAutomatic($keep, $ownerId);
+
+        // Automatic records of owners that no longer exist can never be restored.
+        if ($ownerId === null) {
+            $deleted += $recovery->pruneOrphaned();
+        }
+
         $scope = $ownerId === null ? 'all owners' : "owner {$ownerId}";
         $this->stdout("Removed {$deleted} automatic Vizy recovery records for {$scope}.\n");
+
         return ExitCode::OK;
     }
 }

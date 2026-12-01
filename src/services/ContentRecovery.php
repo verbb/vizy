@@ -12,11 +12,15 @@ use verbb\vizy\helpers\Matrix as MatrixHelper;
 
 use Craft;
 use craft\base\Component;
+use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\db\Query;
 use craft\db\Table;
+use craft\events\DraftEvent;
 use craft\helpers\Json;
 use craft\fields\Matrix;
+
+use yii\base\Event;
 
 use RuntimeException;
 use Throwable;
@@ -33,6 +37,7 @@ final class ContentRecovery extends Component
     // =========================================================================
 
     private bool $_restoring = false;
+    private array $_applyingDraftIds = [];
 
 
     // Public Methods
@@ -402,6 +407,81 @@ final class ContentRecovery extends Component
         } while (count($rows) === 500);
 
         return $deleted;
+    }
+
+    /**
+     * Remove automatic save records whose owner no longer exists. Restoring needs the owner,
+     * and Craft can't bring back an element it has hard-deleted, so these can never be
+     * restored. Operation checkpoints, including deletion records, are always kept.
+     */
+    public function pruneOrphaned(): int
+    {
+        $deleted = 0;
+        $afterId = 0;
+
+        // Batched by ID, so a large backlog never holds many rows or locks at once.
+        do {
+            $ids = (new Query())->select('r.id')
+                ->from(['r' => VizyTable::CONTENT_RECOVERY])
+                ->leftJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[r.ownerId]]')
+                ->where(['r.reason' => 'owner-save', 'e.id' => null])
+                ->andWhere(['>', 'r.id', $afterId])
+                ->orderBy(['r.id' => SORT_ASC])
+                ->limit(500)
+                ->column();
+
+            if ($ids !== []) {
+                $afterId = (int)end($ids);
+                $deleted += Craft::$app->getDb()->createCommand()
+                    ->delete(VizyTable::CONTENT_RECOVERY, ['id' => $ids])
+                    ->execute();
+            }
+        } while (count($ids) === 500);
+
+        return $deleted;
+    }
+
+    public function handleBeforeApplyDraft(DraftEvent $event): void
+    {
+        if ($event->draft?->id) {
+            $this->_applyingDraftIds[$event->draft->id] = true;
+        }
+    }
+
+    public function handleAfterApplyDraft(DraftEvent $event): void
+    {
+        unset($this->_applyingDraftIds[$event->draft?->id]);
+    }
+
+    /**
+     * Whether Craft is deleting this owner as its own cleanup: a draft it has just applied,
+     * whose content now lives in the canonical owner, or a revision pruned past
+     * `maxRevisions`. Once hard-deleted, neither can be restored. Drafts an author
+     * discards and owners an author deletes don't qualify.
+     */
+    public function isDerivativeCleanup(ElementInterface $owner): bool
+    {
+        if (!$owner->hardDelete) {
+            return false;
+        }
+
+        if ($owner->getIsRevision()) {
+            return true;
+        }
+
+        return $owner->getIsDraft() && isset($this->_applyingDraftIds[$owner->id]);
+    }
+
+    /** Once Craft's cleanup has deleted the owner, its automatic save records can't be restored. */
+    public function handleDerivativeDeleted(Event $event): void
+    {
+        $owner = $event->sender;
+        $owner->off(Element::EVENT_AFTER_DELETE, [$this, __FUNCTION__]);
+
+        Craft::$app->getDb()->createCommand()->delete(VizyTable::CONTENT_RECOVERY, [
+            'ownerId' => $owner->id,
+            'reason' => 'owner-save',
+        ])->execute();
     }
 
     /** Restore only this field and its captured nested graph, in one transaction. */

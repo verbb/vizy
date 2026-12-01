@@ -59,7 +59,7 @@ class Vizy extends Plugin
     // =========================================================================
 
     public bool $hasCpSettings = true;
-    public string $schemaVersion = '1.0.8';
+    public string $schemaVersion = '1.0.9';
 
 
     // Public Methods
@@ -164,6 +164,10 @@ class Vizy extends Plugin
         // before it. Cleared once the outermost transaction commits, so a
         // rolled-back apply keeps its cache.
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, fn() => $this->getContentBaselines()->clearAfterCommit());
+        // Craft deletes a draft once it has applied it. Recovery skips that delete, as the
+        // draft's content now lives in the canonical owner.
+        Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, [$this->getContentRecovery(), 'handleBeforeApplyDraft']);
+        Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, [$this->getContentRecovery(), 'handleAfterApplyDraft']);
         // A long-running process, such as a queue worker or an import, can save
         // the same owner again. Its next save must read the content this one
         // committed, not the baseline cached before it.

@@ -137,7 +137,7 @@ php craft vizy/recovery/restore 456
 ::: reference
 ### `vizy/recovery/prune`
 
-Deletes older records captured automatically when an owner is saved, keeping the newest ones for each owner and Vizy field. Records captured before operations such as upgrades, conversions and ownership repairs are always kept.
+Deletes older records captured automatically when an owner is saved, keeping the newest ones for each owner and Vizy field. Without `ownerId`, it also deletes the automatic records of owners that have been permanently deleted, because they can’t be restored. Records captured before operations such as upgrades, conversions, ownership repairs and deletions are always kept.
 
 | Argument | Description | Default |
 | --- | --- | --- |

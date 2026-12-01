@@ -16,6 +16,7 @@
 - Cleared Number, Money and Range fields inside blocks now stay empty, as they do on an entry, instead of showing their Default Value on the front end, in GraphQL and in the control panel. Templates that relied on the default appearing for one of these cleared fields will now get an empty value. Other field types are unchanged.
 - Improved the performance of saving and autosaving Vizy content with images and blocks that have Assets fields, which looked up each asset several times per site.
 - Improved the performance of the control panel and HTML imports on sites with many Block Types. Each Vizy editor no longer looks up every Block Type icon again when its editor settings are already loaded.
+- Vizy no longer keeps content recovery records for drafts that Craft deletes after applying them, or for revisions it prunes, which can’t be restored. Updating removes existing automatic recovery records whose entry has been permanently deleted, including discarded drafts, and `vizy/recovery/prune` now removes them too. Records captured when an entry or draft is deleted are kept.
 
 ### Deprecated
 - Deprecated `renderHtml()` and `renderNode()` on nodes from a Vizy field’s `all()` and `query()`. Use `render()` with node and mark templates instead.

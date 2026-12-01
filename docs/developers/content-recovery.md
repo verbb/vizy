@@ -10,6 +10,8 @@ Vizy captures records before owner content changes, ownership repair, deletion, 
 
 Records remain available after owner deletion. Before restoring a field, its owner, field placement, sites, and required schema must exist. If the owner has been deleted, restore it through Craft first.
 
+Drafts that Craft deletes after applying them, whose content is now in the entry, and revisions it removes beyond `maxRevisions` don’t keep records, because they can’t be restored. Drafts you discard keep theirs.
+
 These records cover Vizy documents and Craft’s nested entry storage. Third-party fields that keep values in separate tables or external services require their own recovery support. A record cannot recover content that was already missing when it was captured.
 
 ## Find a Recovery Record

@@ -657,9 +657,18 @@ class Anchors extends Component
             return;
         }
 
-        foreach ($owner->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-            if ($field instanceof VizyField) {
-                Vizy::$plugin->getContentRecovery()->capture($owner, $field, 'owner-deletion');
+        $recovery = Vizy::$plugin->getContentRecovery();
+
+        // Drafts Craft deletes after applying them and revisions it prunes keep no record,
+        // since they can never be restored. Their autosave records go once the delete succeeds.
+        if ($recovery->isDerivativeCleanup($owner)) {
+            $owner->off(Element::EVENT_AFTER_DELETE, [$recovery, 'handleDerivativeDeleted']);
+            $owner->on(Element::EVENT_AFTER_DELETE, [$recovery, 'handleDerivativeDeleted']);
+        } else {
+            foreach ($owner->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+                if ($field instanceof VizyField) {
+                    $recovery->capture($owner, $field, 'owner-deletion');
+                }
             }
         }
 
