@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { blockConflictedSubmit, isContentConflict, markConflict, observeSaveFailure, preventConflictedRequest, submitFullPage, unsavedContent } from '../../src/web/assets/field/src/ts/craft-conflicts';
 
 const editors = new Map<string, any>();
@@ -146,6 +146,133 @@ describe('recoverable Craft conflicts', () => {
         } finally {
             navigate.mockRestore();
         }
+    });
+    describe('successful saves', () => {
+        let navigate: ReturnType<typeof vi.spyOn>;
+        let displaySuccess: ReturnType<typeof vi.fn>;
+        let postMessage: ReturnType<typeof vi.fn>;
+        const element = { id: 10, canonicalId: 10, draftId: null };
+
+        beforeEach(() => {
+            navigate = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+            displaySuccess = vi.fn();
+            postMessage = vi.fn();
+            Object.assign(window.Craft!, { cp: { displaySuccess }, broadcaster: { postMessage } });
+        });
+
+        afterEach(() => {
+            navigate.mockRestore();
+        });
+
+        it('treats Craft\'s Save and add another redirect as a successful save', async () => {
+            const { form: f, editor } = form();
+            const queue = { pause: vi.fn() };
+            Object.assign(editor, { queue, settings: { draftId: 20, isProvisionalDraft: true } });
+            editor.serializeForm.mockReturnValue('action=elements%2Fapply-draft&draftId=20&addAnother=1');
+            // Craft answers an AJAX add-another with a 302 and X-Redirect, which axios rejects.
+            window.Craft!.sendActionRequest = vi.fn().mockRejectedValue({ response: {
+                status: 302,
+                headers: { 'x-redirect': '/admin/entries/news/12?draftId=21&fresh=1' },
+                data: { message: 'Entry saved.', modelName: 'element', element },
+            } });
+
+            submitFullPage(f, event());
+
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/admin/entries/news/12?draftId=21&fresh=1'));
+            expect(f.querySelector('[data-vizy-save-notice]')).toBeNull();
+            expect(displaySuccess).toHaveBeenCalledWith('Entry saved.', undefined);
+            expect(queue.pause).toHaveBeenCalledOnce();
+            expect(editor.listenForChanges).not.toHaveBeenCalled();
+        });
+
+        it('shows Craft\'s success notice and tells other tabs about the save', async () => {
+            const { form: f, editor } = form();
+            Object.assign(editor, { settings: { draftId: 20, isProvisionalDraft: true } });
+            editor.serializeForm.mockReturnValue('action=elements%2Fapply-draft&draftId=20');
+            const notificationSettings = { details: '<a class="chip">Entry</a>' };
+            window.Craft!.sendActionRequest = vi.fn().mockResolvedValue({
+                data: { message: 'Entry saved.', redirect: '/admin/entries', element, notificationSettings },
+            });
+
+            submitFullPage(f, event());
+
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalledWith('/admin/entries'));
+            expect(displaySuccess).toHaveBeenCalledWith('Entry saved.', notificationSettings);
+            expect(postMessage.mock.calls.map(([message]) => message)).toEqual([
+                { event: 'saveElement', id: 10 },
+                { event: 'deleteDraft', canonicalId: 10, draftId: 20 },
+            ]);
+        });
+
+        it.each([
+            ['elements/save', {}, [{ event: 'saveElement', id: 10 }]],
+            ['elements/apply-draft', { draftId: 10, isUnpublishedDraft: true }, [{ event: 'saveElement', id: 10 }]],
+            ['elements/save-draft', { draftId: 20 }, []],
+            ['elements/duplicate', {}, []],
+        ])('sends the broadcasts Craft sends for %s', async (action, settings, expected) => {
+            const { form: f, editor } = form();
+            Object.assign(editor, { settings });
+            editor.serializeForm.mockReturnValue(`action=${encodeURIComponent(action)}`);
+            window.Craft!.sendActionRequest = vi.fn().mockResolvedValue({
+                data: { message: 'Done.', redirect: '/admin/entries', element },
+            });
+
+            submitFullPage(f, event());
+
+            await vi.waitFor(() => expect(navigate).toHaveBeenCalled());
+            expect(postMessage.mock.calls.map(([message]) => message)).toEqual(expected);
+            expect(displaySuccess).toHaveBeenCalledWith('Done.', undefined);
+        });
+
+        it.each([
+            ['an SSO login redirect with no body', ''],
+            ['an HTML page', '<html><body>Sign in</body></html>'],
+            ['JSON without the saved element', { message: 'Please sign in.' }],
+            ['an element without an ID', { modelName: 'element', element: {} }],
+        ])('keeps the edits when a 302 with X-Redirect is %s', async (_label, data) => {
+            const { form: f, editor } = form();
+            window.Craft!.sendActionRequest = vi.fn().mockRejectedValue({ response: {
+                status: 302,
+                headers: { 'x-redirect': 'https://sso.example.com/login' },
+                data,
+            } });
+
+            submitFullPage(f, event());
+
+            await vi.waitFor(() => expect(editor.listenForChanges).toHaveBeenCalled());
+            expect(f.querySelector('[data-vizy-save-notice]')).not.toBeNull();
+            expect(f.inert).toBeFalsy();
+            expect(navigate).not.toHaveBeenCalled();
+            expect(displaySuccess).not.toHaveBeenCalled();
+            expect(postMessage).not.toHaveBeenCalled();
+        });
+
+        it('keeps a redirect without X-Redirect, and conflicts, as failures', async () => {
+            const { form: f, editor } = form();
+            window.Craft!.sendActionRequest = vi.fn().mockRejectedValue({ response: { status: 302, headers: {}, data: { message: 'Moved.' } } });
+            submitFullPage(f, event());
+            await vi.waitFor(() => expect(editor.listenForChanges).toHaveBeenCalled());
+            expect(f.querySelector('[data-vizy-save-notice]')!.textContent).toBe('Moved.');
+
+            const other = form();
+            window.Craft!.sendActionRequest = vi.fn().mockRejectedValue({ ...conflict, response: { ...conflict.response, headers: { 'x-redirect': '/admin/entries' } } });
+            submitFullPage(other.form, event());
+            await vi.waitFor(() => expect(other.form.hasAttribute('data-vizy-conflict')).toBe(true));
+
+            expect(navigate).not.toHaveBeenCalled();
+            expect(displaySuccess).not.toHaveBeenCalled();
+            expect(postMessage).not.toHaveBeenCalled();
+        });
+    });
+    it('removes Craft\'s add-another input when the save fails, so autosaves don\'t create entries', async () => {
+        window.Craft!.sendActionRequest = vi.fn().mockRejectedValue({ response: { status: 400, data: { errorSummary: ['Title cannot be blank.'] } } });
+        const { form: f, editor } = form();
+        // Craft.submitForm() appends the alt action's params to the form before submitting.
+        f.insertAdjacentHTML('beforeend', '<input type="hidden" name="addAnother" value="1"><input type="hidden" name="returnUrl" value="entries">');
+        submitFullPage(f, event());
+        await vi.waitFor(() => expect(editor.listenForChanges).toHaveBeenCalled());
+        expect(f.textContent).toContain('Title cannot be blank.');
+        expect(f.querySelector('input[name="addAnother"]')).toBeNull();
     });
     it('leaves slideout submission and non-save actions with Craft', () => {
         const { form: f, editor } = form();

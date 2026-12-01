@@ -24,13 +24,20 @@ interface Editor {
     listenForChanges(): void;
     trigger(event: string): void;
 }
-type SaveResponse = { data: { redirect?: string }; headers?: Record<string, string> };
+type SaveResponse = {
+    data: { redirect?: string; message?: string; notificationSettings?: Record<string, unknown>; element?: { id?: number } };
+    headers?: Record<string, string>;
+};
+type CraftNotices = {
+    cp?: { displaySuccess?(message: string, settings?: Record<string, unknown>): void };
+    broadcaster?: { postMessage(message: unknown): void };
+};
 interface UnloadForms { not(form: HTMLFormElement): UnloadForms }
 function allowNavigation(form: HTMLFormElement): void {
     const cp = (window.Craft as typeof window.Craft & { cp?: { $confirmUnloadForms?: UnloadForms } })?.cp;
     if (cp?.$confirmUnloadForms) cp.$confirmUnloadForms = cp.$confirmUnloadForms.not(form);
 }
-type Failure = { response?: { status?: number; data?: { message?: string; errorSummary?: unknown; draftElementIds?: Record<string, number>; draftElementUids?: Record<string, string>; vizy?: { results?: unknown[]; conflict?: { code?: string; reviewUrl?: string | null } } } } };
+type Failure = { response?: { status?: number; headers?: Record<string, string>; data?: { message?: string; errorSummary?: unknown; draftElementIds?: Record<string, number>; draftElementUids?: Record<string, string>; vizy?: { results?: unknown[]; conflict?: { code?: string; reviewUrl?: string | null } } } } };
 const conflicts = new WeakSet<HTMLFormElement>();
 const saving = new WeakSet<HTMLFormElement>();
 const pendingSaves = new WeakMap<HTMLFormElement, Promise<void>>();
@@ -220,9 +227,21 @@ async function save(form: HTMLFormElement, editor: Editor, action: string): Prom
         const saveAction = new URLSearchParams(data).getAll('action').at(-1) ?? action;
         const response = await window.Craft!.sendActionRequest!('POST', saveAction, {
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, data,
+        }).catch((error: unknown) => {
+            // Craft answers an AJAX "Save and add another" with a 302 and an X-Redirect
+            // header to the new entry. Axios rejects it, but the save succeeded. Only trust
+            // it when it has the saved element Craft's success response always includes, so
+            // another redirect, such as a sign-in page, still keeps the edits on the page.
+            const redirected = (error as Failure | null)?.response;
+            if (redirected?.status && redirected.status >= 300 && redirected.status < 400
+                && redirected.headers?.['x-redirect'] && isSavedElementResponse(redirected.data)) {
+                return redirected as SaveResponse;
+            }
+            throw error;
         }) as SaveResponse;
         const redirect = response.headers?.['x-redirect'] ?? response.data?.redirect;
         if (!redirect) throw new Error('The save response did not include a destination. Check the saved version before retrying.');
+        announceSave(editor, saveAction, data, response.data);
         // Craft's normal full-page submission removes its unload guard too.
         allowNavigation(form);
         window.location.assign(redirect);
@@ -264,6 +283,9 @@ async function save(form: HTMLFormElement, editor: Editor, action: string): Prom
     } finally {
         saving.delete(form);
         if (!navigated) {
+            // Craft.submitForm() appended the alt action's params. Left in place after a
+            // failed Save and add another, every later autosave would create another entry.
+            form.querySelectorAll(':scope > input[name="addAnother"]').forEach((input) => input.remove());
             form.inert = wasInert;
             editor.submittingForm = false;
             editor.trigger('afterSubmit');
@@ -273,6 +295,35 @@ async function save(form: HTMLFormElement, editor: Editor, action: string): Prom
             }
             form.querySelector<HTMLElement>('[data-vizy-save-notice]')?.focus();
         }
+    }
+}
+
+/** Craft's `ElementsController::_asSuccess()` always sends the saved element. */
+function isSavedElementResponse(data: unknown): boolean {
+    const result = data as { modelName?: unknown; element?: { id?: unknown } } | null | undefined;
+    return result?.modelName === 'element' && typeof result.element?.id === 'number';
+}
+
+/**
+ * Craft only sets its success notice and tells other tabs about a save when the request
+ * doesn't accept JSON, so send what Craft would have for this AJAX save.
+ */
+function announceSave(editor: Editor, action: string, data: string, result: SaveResponse['data']): void {
+    const craft = window.Craft as (typeof window.Craft & CraftNotices) | undefined;
+    try {
+        const id = result?.element?.id;
+        if (typeof id === 'number' && (action === 'elements/save' || action === 'elements/apply-draft')) {
+            craft?.broadcaster?.postMessage({ event: 'saveElement', id });
+            // Applying a draft deletes it, unless it was an unpublished draft that became the entry.
+            const draftId = editor.settings.draftId ?? Number(new URLSearchParams(data).get('draftId'));
+            if (action === 'elements/apply-draft' && !editor.settings.isUnpublishedDraft && draftId) {
+                craft?.broadcaster?.postMessage({ event: 'deleteDraft', canonicalId: id, draftId });
+            }
+        }
+        // The page navigates straight after, so the notice shows while the next page loads.
+        if (result?.message) craft?.cp?.displaySuccess?.(result.message, result.notificationSettings);
+    } catch {
+        // A notice or broadcast must never stop the saved page from navigating.
     }
 }
 
