@@ -157,7 +157,9 @@ class Install extends Migration
         ]);
 
         $this->createIndex(null, Table::BLOCK_TYPES, ['uid'], true);
-        $this->createIndex(null, Table::BLOCK_TYPES, ['handle'], true);
+        // Not unique: Project Config applies Block Types one at a time, so a deploy that moves a
+        // handle between them briefly has it on two rows. Validation keeps handles unique.
+        $this->createIndex(null, Table::BLOCK_TYPES, ['handle'], false);
         $this->addForeignKey(
             null,
             Table::BLOCK_TYPES,

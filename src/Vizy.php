@@ -59,7 +59,7 @@ class Vizy extends Plugin
     // =========================================================================
 
     public bool $hasCpSettings = true;
-    public string $schemaVersion = '1.0.7';
+    public string $schemaVersion = '1.0.8';
 
 
     // Public Methods
