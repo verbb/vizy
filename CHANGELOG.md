@@ -6,6 +6,7 @@
 - Added support for Craft’s MCP server on Craft 5.12.1 or later. AI clients can read a Vizy field’s text, links and block field values, and save changes to it with Craft’s `elements_update` tool. See [MCP](https://verbb.io/craft-plugins/vizy/docs/v4/integrations/mcp).
 
 ### Fixed
+- Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))
 - Fixed a low-severity content authorization vulnerability.
 
 ## 4.1.1 - 2026-11-30

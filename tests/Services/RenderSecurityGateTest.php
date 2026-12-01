@@ -18,6 +18,15 @@ it('rejects javascript and data URIs via HTMLPurifier AttrDef', function() {
         ->and(SafeHtml::sanitizeUri('mailto:hi@example.com'))->toBe('mailto:hi@example.com');
 });
 
+it('caches the HTMLPurifier URI definition in the Craft runtime path instead of vendor', function() {
+    // Read-only vendor folders on some hosts made render fail when the cache went there (#397).
+    $cachePath = Craft::$app->getRuntimePath() . '/URI';
+    craft\helpers\FileHelper::removeDirectory($cachePath);
+
+    expect(SafeHtml::sanitizeUri('https://example.com/ok'))->toBe('https://example.com/ok')
+        ->and(glob($cachePath . '/*.ser'))->not->toBeEmpty();
+});
+
 it('purifies hostile mediaEmbed stored HTML instead of emitting it raw', function() {
     Vizy::$plugin->getExtensions()->reset();
 

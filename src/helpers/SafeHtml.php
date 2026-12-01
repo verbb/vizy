@@ -30,8 +30,7 @@ final class SafeHtml
      */
     public static function purifyEmbedHtml(string $html): string
     {
-        $config = HTMLPurifier_Config::createDefault();
-        $config->autoFinalize = false;
+        $config = self::_createConfig();
 
         // SafeIframe regexp is HTMLPurifier’s own knob (same family as Craft
         // CKEditor embeds) — not a Vizy-invented URL parser. Default element
@@ -42,8 +41,6 @@ final class SafeHtml
             '%^(https?:)?//(www\.youtube(?:-nocookie)?\.com/embed/|player\.vimeo\.com/video/)%',
         );
         $config->set('Attr.AllowedFrameTargets', ['_blank']);
-        $config->set('Cache.SerializerPath', Craft::$app->getRuntimePath());
-        $config->set('Cache.SerializerPermissions', 0775);
 
         HtmlPurifier::configure($config);
 
@@ -61,13 +58,13 @@ final class SafeHtml
             return null;
         }
 
-        $config = HTMLPurifier_Config::createDefault();
-        $config->autoFinalize = false;
+        $config = self::_createConfig();
         $allowed = [];
 
         foreach ($schemes as $scheme) {
             $allowed[strtolower($scheme)] = true;
         }
+
         $config->set('URI.AllowedSchemes', $allowed);
 
         $def = new HTMLPurifier_AttrDef_URI();
@@ -126,6 +123,7 @@ final class SafeHtml
 
             if (is_bool($value) || is_int($value) || is_float($value)) {
                 $out[$key] = $value;
+
                 continue;
             }
 
@@ -135,6 +133,21 @@ final class SafeHtml
         }
 
         return $out;
+    }
+
+    /**
+     * HTMLPurifier caches definitions (including the URI definition used by
+     * `sanitizeUri()`) to disk. Without a serializer path it writes inside
+     * `vendor/`, which isn't writable on many hosts, so use Craft's runtime path.
+     */
+    private static function _createConfig(): HTMLPurifier_Config
+    {
+        $config = HTMLPurifier_Config::createDefault();
+        $config->autoFinalize = false;
+        $config->set('Cache.SerializerPath', Craft::$app->getRuntimePath());
+        $config->set('Cache.SerializerPermissions', 0775);
+
+        return $config;
     }
 
 
