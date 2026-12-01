@@ -395,3 +395,85 @@ it('reports reference tag links the destination field cannot resolve', function(
         ->and(array_filter(array_column($nodes, 'marks')))->toBe([])
         ->and(Vizy::$plugin->getContentText()->project($result->document(), 1000))->toContain('Author', 'About');
 });
+
+function htmlImporterDetailsConverter(): Closure
+{
+    $field = VizyFixtureFactory::vizyField();
+    $manifest = Vizy::$plugin->getEditorManifests()->build($field);
+    $manifest['enabledNodes'] = array_values(array_unique([...$manifest['enabledNodes'], 'details']));
+    $manifest['internalNodes'] = array_values(array_unique([...$manifest['internalNodes'], 'detailsSummary', 'detailsContent']));
+
+    return static fn(string $html) => (new HtmlImportConverter($field, $manifest, new HtmlImportOptions(), []))->convert($html);
+}
+
+function htmlImporterSpacedParagraph(): array
+{
+    return ['type' => 'paragraph', 'content' => [
+        ['type' => 'text', 'text' => 'Phone:', 'marks' => [['type' => 'bold']]],
+        ['type' => 'text', 'text' => ' '],
+        ['type' => 'text', 'text' => '123', 'marks' => [['type' => 'italic']]],
+    ]];
+}
+
+function htmlImporterTextParagraph(string $text): array
+{
+    return ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => $text]]];
+}
+
+it('keeps the space between inline elements in block containers', function(string $html, Closure $expected) {
+    $result = htmlImporterDetailsConverter()($html);
+
+    expect($result->diagnostics())->toBe([])
+        ->and($result->document()->content()->nodes())->toBe($expected(htmlImporterSpacedParagraph()));
+})->with([
+    'list item' => ['<ul><li><strong>Phone:</strong> <em>123</em></li></ul>', static fn(array $p): array => [['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [$p]]]]]],
+    'formatted list item' => ["<ul>\n  <li>\n    <strong>Phone:</strong>\n    <em>123</em>\n  </li>\n</ul>", static fn(array $p): array => [['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [$p]]]]]],
+    'table cell' => ['<table><tr><td><strong>Phone:</strong> <em>123</em></td></tr></table>', static fn(array $p): array => [['type' => 'table', 'content' => [['type' => 'tableRow', 'content' => [['type' => 'tableCell', 'content' => [$p]]]]]]]],
+    'div' => ['<div><b>Phone:</b> <i>123</i></div>', static fn(array $p): array => [$p]],
+    'blockquote' => ['<blockquote><b>Phone:</b> <i>123</i></blockquote>', static fn(array $p): array => [['type' => 'blockquote', 'content' => [$p]]]],
+    'root fragment' => ['<b>Phone:</b> <i>123</i>', static fn(array $p): array => [$p]],
+    'details without a content wrapper' => ['<details><summary>More</summary><b>Phone:</b> <i>123</i></details>', static fn(array $p): array => [[
+        'type' => 'details',
+        'content' => [
+            ['type' => 'detailsSummary', 'content' => [['type' => 'text', 'text' => 'More']]],
+            ['type' => 'detailsContent', 'content' => [$p]],
+        ],
+    ]]],
+]);
+
+it('still drops formatting whitespace between blocks and around inline content', function(string $html, Closure $expected) {
+    $result = htmlImporterDetailsConverter()($html);
+
+    expect($result->diagnostics())->toBe([])
+        ->and($result->document()->content()->nodes())->toBe($expected());
+})->with([
+    'blocks in a list item' => ["<ul><li>\n  <p>One</p>\n  <p>Two</p>\n</li></ul>", static fn(): array => [['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [htmlImporterTextParagraph('One'), htmlImporterTextParagraph('Two')]]]]]],
+    'blocks in a table cell' => ["<table><tr><td>\n<p>One</p>\n</td></tr></table>", static fn(): array => [['type' => 'table', 'content' => [['type' => 'tableRow', 'content' => [['type' => 'tableCell', 'content' => [htmlImporterTextParagraph('One')]]]]]]]],
+    'blocks in a div' => ["<div>\n  <p>One</p>\n  <p>Two</p>\n</div>", static fn(): array => [htmlImporterTextParagraph('One'), htmlImporterTextParagraph('Two')]],
+    'inline content edges' => ["<div>\n  <b>Bold</b>\n</div>", static fn(): array => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Bold', 'marks' => [['type' => 'bold']]]]]]],
+    'inline run before a block' => ['<div><b>Bold</b> <p>One</p></div>', static fn(): array => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Bold', 'marks' => [['type' => 'bold']]]]], htmlImporterTextParagraph('One')]],
+    'inline run after a block' => ['<div><p>One</p> <b>Bold</b></div>', static fn(): array => [htmlImporterTextParagraph('One'), ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Bold', 'marks' => [['type' => 'bold']]]]]]],
+    'line break edges' => ["<div>\n  <br>\n</div>", static fn(): array => [['type' => 'paragraph', 'content' => [['type' => 'hardBreak']]]]],
+    'after a line break' => ['<div>Line<br> <b>Next</b></div>', static fn(): array => [['type' => 'paragraph', 'content' => [
+        ['type' => 'text', 'text' => 'Line'],
+        ['type' => 'hardBreak'],
+        ['type' => 'text', 'text' => 'Next', 'marks' => [['type' => 'bold']]],
+    ]]]],
+    'after a space' => ['<div><b>A </b> <i>B</i></div>', static fn(): array => [['type' => 'paragraph', 'content' => [
+        ['type' => 'text', 'text' => 'A ', 'marks' => [['type' => 'bold']]],
+        ['type' => 'text', 'text' => 'B', 'marks' => [['type' => 'italic']]],
+    ]]]],
+    'whitespace only' => ["<blockquote>\n  \n</blockquote>", static fn(): array => [['type' => 'blockquote', 'content' => [['type' => 'paragraph', 'content' => []]]]]],
+    'details blocks' => ["<details>\n  <summary>More</summary>\n  <p>One</p>\n</details>", static fn(): array => [[
+        'type' => 'details',
+        'content' => [
+            ['type' => 'detailsSummary', 'content' => [['type' => 'text', 'text' => 'More']]],
+            ['type' => 'detailsContent', 'content' => [htmlImporterTextParagraph('One')]],
+        ],
+    ]]],
+    'text with its own spaces' => ['<ul><li>Phone: <b>123</b> today</li></ul>', static fn(): array => [['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [
+        ['type' => 'text', 'text' => 'Phone: '],
+        ['type' => 'text', 'text' => '123', 'marks' => [['type' => 'bold']]],
+        ['type' => 'text', 'text' => ' today'],
+    ]]]]]]]],
+]);

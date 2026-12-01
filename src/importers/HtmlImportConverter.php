@@ -131,6 +131,10 @@ final class HtmlImportConverter
 
         foreach ($parent->childNodes as $child) {
             if ($child instanceof DOMText && trim($child->nodeValue ?? '') === '') {
+                if ($this->_separatesInline($inline)) {
+                    $inline[] = ['type' => 'text', 'text' => ' '];
+                }
+
                 continue;
             }
 
@@ -400,7 +404,15 @@ final class HtmlImportConverter
             $inline = [];
 
             foreach ($element->childNodes as $child) {
-                if ($child === $summary || ($child instanceof DOMText && trim($child->nodeValue ?? '') === '')) {
+                if ($child === $summary) {
+                    continue;
+                }
+
+                if ($child instanceof DOMText && trim($child->nodeValue ?? '') === '') {
+                    if ($this->_separatesInline($inline)) {
+                        $inline[] = ['type' => 'text', 'text' => ' '];
+                    }
+
                     continue;
                 }
 
@@ -1176,6 +1188,27 @@ final class HtmlImportConverter
         $value = trim(implode(' ', array_filter($text, static fn(string $part): bool => trim($part) !== '')));
 
         return $value === '' ? [] : [['type' => 'text', 'text' => $value]];
+    }
+
+    /**
+     * Whether a whitespace-only text node in a block container is the only space between two
+     * pieces of inline content. Whitespace between blocks or at the start of an inline run is
+     * formatting, and `_trimInline()` drops it at the end of a run. It's also skipped after a
+     * line break or a space, where it adds nothing a browser would show.
+     */
+    private function _separatesInline(array $inline): bool
+    {
+        if ($inline === []) {
+            return false;
+        }
+
+        $last = $inline[array_key_last($inline)];
+
+        return match ($last['type'] ?? null) {
+            'hardBreak' => false,
+            'text' => preg_match('/[\s\x{00A0}]$/u', (string)($last['text'] ?? '')) !== 1,
+            default => true,
+        };
     }
 
     private function _trimInline(array $nodes): array

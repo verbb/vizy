@@ -45,6 +45,7 @@
 - Fixed CKEditor and Redactor conversions and Feed Me imports turning lists into uneditable content when a list item started with a heading, code block, quote or nested list.
 - Fixed headings at a level removed from a field’s Editor Config showing at a different level in the control panel, and edits to them failing to save.
 - Fixed links to entries, assets and categories in CKEditor and Redactor content breaking when converting the field to Vizy or importing its HTML, such as with Feed Me. Links to other elements, such as Commerce products, are now kept as written so later support for them applies to imported content. GraphQL and MCP raw link attributes now show these reference tags as written.
+- Fixed the space between two formatted words or links in list items, table cells, quotes and other blocks going missing when converting rich text fields to Vizy or importing HTML, such as “Phone: 123” becoming “Phone:123”.
 
 ## 4.1.1 - 2026-11-30
 
