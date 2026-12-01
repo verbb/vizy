@@ -121,6 +121,7 @@ export function createEditorExtensions(
         OpaqueClipboard.configure({
             schemaIdentity: manifest.blockTypes,
             insertableBlockTypeUids: manifest.field.insertableBlockTypeUids,
+            headingLevels: manifest.headingLevels,
             beforeCopy: () => services().flushMountedFields?.(),
             captureForCopy: <T>(input: T): T => services().captureForCopy?.(input) ?? input,
             prefetchPasted: (slice) => services().prefetchPastedBlocks?.(slice),

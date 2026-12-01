@@ -5,9 +5,9 @@ import { eagerFieldLayoutBlockUids } from './field-layout-mount-policy';
 import { getFieldAdapter } from './transport/adapters';
 import {
     adaptCanonicalForEditor,
-    OPAQUE_CLIPBOARD_MIME,
     restoreCanonicalFromEditor,
 } from './transport/opaque';
+import { pastePlainText } from './paste-normalizer';
 import { createEditorExtensions } from './editor-schema';
 import { ACCEPTED_CANONICAL_TRANSACTION_META, reconcileDocument } from './reconcile-document';
 import { createInsertionRegistry } from './insertion/registry';
@@ -46,7 +46,6 @@ import { setEditorLinkSettings } from './semantic/link-dialog';
 import './semantic/image-dialog';
 import './semantic/url-node-dialog';
 import { NodeSelection, Selection } from '@tiptap/pm/state';
-import { DOMParser as ProseMirrorDOMParser } from '@tiptap/pm/model';
 import { refreshCraftSerializedVizyToken, rewriteCraftSerializedForm, submissionContentKey } from './serialize-form-capture';
 import { registerVizyFormSerializer } from './craft-form-serializer';
 import {
@@ -822,26 +821,7 @@ export class VizyEditorElement extends HTMLElement {
             content: { type: 'doc', attrs: { schemaVersion: 2 }, content: [] },
             editorProps: {
                 handleDOMEvents: {
-                    paste(view, event) {
-                        if (!manifest.field.pasteAsPlainText || !event.clipboardData) return false;
-                        // Vizy private slices carry the only lossless copy of Blocks
-                        // and preserved nodes. Let OpaqueClipboard consume those even
-                        // when ordinary external paste is configured as plain text.
-                        if (event.clipboardData.getData(OPAQUE_CLIPBOARD_MIME)) return false;
-                        let text = event.clipboardData.getData('text/plain');
-                        const html = event.clipboardData.getData('text/html');
-                        if (!text && !html) return false;
-                        if (!text) {
-                            const body = new DOMParser().parseFromString(html, 'text/html').body;
-                            const slice = ProseMirrorDOMParser.fromSchema(view.state.schema).parseSlice(body);
-                            text = slice.content.textBetween(0, slice.content.size, '\n\n', '\n');
-                        }
-                        event.preventDefault();
-                        // Use ProseMirror's plain-text path so paragraph breaks,
-                        // current typing marks and paste/history hooks still apply.
-                        view.pasteText(text, event);
-                        return true;
-                    },
+                    paste: (view, event) => pastePlainText(view, event, manifest),
                 },
             },
             onTransaction: ({ transaction }) => {

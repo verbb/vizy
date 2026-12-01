@@ -1,9 +1,10 @@
 import { Extension } from '@tiptap/core';
-import type { Fragment } from '@tiptap/pm/model';
+import { DOMParser as ProseMirrorDOMParser, type Fragment } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
+import type { EditorView } from '@tiptap/pm/view';
 import type { EditorManifest } from './types';
 import { isUuid } from './semantic/attrs';
-import { OPAQUE_CLIPBOARD_MIME } from './transport/opaque';
+import { OPAQUE_CLIPBOARD_MIME, carriesPrivateContent } from './transport/opaque';
 
 type ListKind = 'ol' | 'ul';
 
@@ -396,6 +397,33 @@ function hasMeaningfulContent(fragment: Fragment): boolean {
     return meaningful;
 }
 
+/**
+ * A field with Plain Text Paste pastes clipboard text. The field element runs
+ * this before any extension's paste handling.
+ */
+export function pastePlainText(view: EditorView, event: ClipboardEvent, manifest: EditorManifest): boolean {
+    if (!manifest.field.pasteAsPlainText || !event.clipboardData) return false;
+    // Vizy private slices carry the only lossless copy of Blocks
+    // and preserved nodes. Let OpaqueClipboard consume those even
+    // when ordinary external paste is configured as plain text.
+    // Copied rich text pastes as plain text like any other paste.
+    const encoded = event.clipboardData.getData(OPAQUE_CLIPBOARD_MIME);
+    if (encoded && carriesPrivateContent(encoded)) return false;
+    let text = event.clipboardData.getData('text/plain');
+    const html = event.clipboardData.getData('text/html');
+    if (!text && !html) return false;
+    if (!text) {
+        const body = new DOMParser().parseFromString(html, 'text/html').body;
+        const slice = ProseMirrorDOMParser.fromSchema(view.state.schema).parseSlice(body);
+        text = slice.content.textBetween(0, slice.content.size, '\n\n', '\n');
+    }
+    event.preventDefault();
+    // Use ProseMirror's plain-text path so paragraph breaks,
+    // current typing marks and paste/history hooks still apply.
+    view.pasteText(text, event);
+    return true;
+}
+
 export function createPasteNormalizer(manifest: EditorManifest): Extension {
     return Extension.create({
         name: 'vizyPasteNormalizer',
@@ -418,7 +446,10 @@ export function createPasteNormalizer(manifest: EditorManifest): Extension {
                 props: {
                     handlePaste(view, event, slice) {
                         const clipboard = event.clipboardData;
-                        const privateSlice = clipboard?.getData(OPAQUE_CLIPBOARD_MIME);
+                        // Copied rich text also carries a private slice, but only Blocks
+                        // and preserved nodes skip the checks for external HTML.
+                        const encoded = clipboard?.getData(OPAQUE_CLIPBOARD_MIME);
+                        const privateSlice = Boolean(encoded) && carriesPrivateContent(encoded!);
                         const html = clipboard?.getData('text/html') ?? '';
                         if (manifest.field.pasteAsPlainText && !privateSlice && html) {
                             const template = document.createElement('template');

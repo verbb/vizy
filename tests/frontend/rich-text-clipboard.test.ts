@@ -4,6 +4,7 @@ import { BlockUiStateRegistry, FieldHostRegistry } from '../../src/web/assets/fi
 import { createEditorExtensions } from '../../src/web/assets/field/src/ts/editor-schema';
 import { createInsertionRegistry } from '../../src/web/assets/field/src/ts/insertion/registry';
 import { OPAQUE_CLIPBOARD_MIME, adaptCanonicalForEditor, restoreCanonicalFromEditor } from '../../src/web/assets/field/src/ts/transport/opaque';
+import { pastePlainText } from '../../src/web/assets/field/src/ts/paste-normalizer';
 import type { CanonicalNode, EditorManifest, JsonValue } from '../../src/web/assets/field/src/ts/types';
 import { nodeViewServices } from './support/node-view-services';
 
@@ -16,8 +17,14 @@ const editors: Editor[] = [];
 
 afterEach(() => editors.splice(0).forEach((editor) => editor.destroy()));
 
-function manifest(nodes = NODES, marks = MARKS): EditorManifest {
+interface FieldOptions {
+    headingLevels?: number[];
+    pasteAsPlainText?: boolean;
+}
+
+function manifest(nodes = NODES, marks = MARKS, options: FieldOptions = {}): EditorManifest {
     return {
+        headingLevels: options.headingLevels ?? [1, 2, 3],
         manifestVersion: 1,
         uid: 'request',
         revision: '1:test',
@@ -41,22 +48,25 @@ function manifest(nodes = NODES, marks = MARKS): EditorManifest {
             insertableBlockTypeUids: [],
             minBlocks: null,
             maxBlocks: null,
+            pasteAsPlainText: options.pasteAsPlainText ?? false,
         },
         blockTypes: {},
         insertionItems: [],
     };
 }
 
-function makeEditor(content: CanonicalNode, nodes = NODES, marks = MARKS): Editor {
+function makeEditor(content: CanonicalNode, nodes = NODES, marks = MARKS, options: FieldOptions = {}): Editor {
     const ui = new BlockUiStateRegistry();
     const hosts = new FieldHostRegistry();
-    const editorManifest = manifest(nodes, marks);
+    const editorManifest = manifest(nodes, marks, options);
     let editor!: Editor;
     let insertion!: ReturnType<typeof createInsertionRegistry>;
     const extensions = createEditorExtensions(editorManifest, () => nodeViewServices({ editor, manifest: editorManifest, ui, hosts, insertion }));
     editor = new Editor({
         element: document.createElement('div'),
         extensions,
+        // The field element's own paste handler, which runs before the extensions'.
+        editorProps: { handleDOMEvents: { paste: (view, event) => pastePlainText(view, event, editorManifest) } },
         // Stored content reaches the editor through the same adapter as a field load.
         content: adaptCanonicalForEditor(content, getSchema(extensions), { nodes: [...nodes, 'doc', 'text'], marks }),
     });
@@ -217,5 +227,79 @@ describe('copying and pasting rich text between Vizy fields', () => {
         expect(JSON.stringify(to.getJSON())).not.toContain('lead-text');
         expect(JSON.stringify(to.getJSON())).not.toContain('vizyLegacyMarkAttrs');
         expect(JSON.stringify(published(to))).not.toMatch(/lead-text|data-x|font-bold/);
+    });
+
+    it('pastes plain text into a field with Plain Text Paste', () => {
+        const data = copyAll(makeEditor(source));
+        const to = makeEditor(doc([{ type: 'paragraph' }]), NODES, MARKS, { pasteAsPlainText: true });
+
+        paste(to, data);
+
+        expect(to.getText()).toContain('See the pricing page, the docs site and the brochure.');
+        expect(linkAttrs(published(to))).toEqual([]);
+        expect(images(published(to))).toEqual([]);
+    });
+
+    it('pastes plain text into a Plain Text Paste field that can’t hold the copy', () => {
+        const data = copyAll(makeEditor(source));
+        const to = makeEditor(doc([{ type: 'paragraph' }]), ['paragraph'], ['bold', 'link'], { pasteAsPlainText: true });
+
+        paste(to, data);
+
+        expect(to.getText()).toContain('See the pricing page, the docs site and the brochure.');
+        expect(JSON.stringify(published(to))).not.toContain('"marks"');
+    });
+
+    it('still leaves copied Blocks to the private clipboard in a Plain Text Paste field', () => {
+        const editor = makeEditor(doc([{ type: 'paragraph' }]), NODES, MARKS, { pasteAsPlainText: true });
+        const data = new DataTransfer();
+        data.setData(OPAQUE_CLIPBOARD_MIME, JSON.stringify({ content: [{ type: 'vizyBlock', attrs: { blockUid: ENTRY_UID } }], openStart: 0, openEnd: 0 }));
+        data.setData('text/plain', 'Vizy content');
+
+        expect(pastePlainText(editor.view, clipboardEvent('paste', data).event, manifest(NODES, MARKS, { pasteAsPlainText: true }))).toBe(false);
+    });
+
+    it('pastes a heading at a level the field doesn’t allow as a paragraph and keeps its links', () => {
+        const from = makeEditor(doc([
+            { type: 'heading', attrs: { level: 1 }, content: [text('Read the '), text('pricing page', [link({ type: 'entry', targetUid: ENTRY_UID })])] },
+            { type: 'heading', attrs: { level: 2 }, content: [text('Section')] },
+        ]));
+        const to = makeEditor(doc([{ type: 'paragraph' }]), NODES, MARKS, { headingLevels: [2, 3] });
+
+        paste(to, copyAll(from));
+        const pasted = published(to).content ?? [];
+
+        expect(pasted.some((node) => node.type === 'heading' && node.attrs?.level === 1)).toBe(false);
+        expect(pasted.find((node) => node.type === 'heading')?.attrs).toMatchObject({ level: 2 });
+        expect(linkAttrs(published(to))).toEqual([expect.objectContaining({ targetUid: ENTRY_UID })]);
+        expect(to.getText()).toContain('Read the pricing page');
+    });
+
+    it('drops formatting the field doesn’t allow and keeps its links', () => {
+        const from = makeEditor(doc([{
+            type: 'paragraph',
+            content: [text('Read the '), text('pricing page', [{ type: 'bold' }, link({ type: 'entry', targetUid: ENTRY_UID })])],
+        }]));
+        const to = makeEditor(doc([{ type: 'paragraph' }]), NODES, ['link']);
+
+        paste(to, copyAll(from));
+        const json = JSON.stringify(published(to));
+
+        expect(linkAttrs(published(to))).toEqual([expect.objectContaining({ targetUid: ENTRY_UID })]);
+        expect(json).not.toContain('"bold"');
+    });
+
+    it('drops a copied link’s id so the page doesn’t get it twice', () => {
+        const editor = makeEditor(doc([{
+            type: 'paragraph',
+            content: [text('pricing page', [link({ type: 'entry', targetUid: ENTRY_UID, id: 'pricing' })])],
+        }]));
+        const to = makeEditor(doc([{ type: 'paragraph' }]));
+
+        paste(to, copyAll(editor));
+
+        const links = linkAttrs(published(to));
+        expect(links).toEqual([expect.objectContaining({ targetUid: ENTRY_UID })]);
+        expect(links[0]).not.toHaveProperty('id');
     });
 });

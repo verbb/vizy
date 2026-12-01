@@ -382,6 +382,45 @@ function privateSliceContent(slice: unknown): { containsPrivate: boolean; contai
     return { containsPrivate, containsOpaque };
 }
 
+/**
+ * Whether a private clipboard payload holds Blocks or preserved nodes, which only the private
+ * clipboard can paste. An unreadable payload counts too, so the private handler rejects it.
+ */
+export function carriesPrivateContent(encoded: string): boolean {
+    try {
+        return privateSliceContent(JSON.parse(encoded)).containsPrivate;
+    } catch {
+        return true;
+    }
+}
+
+/**
+ * Applies the field's Editor Config to a private paste as its HTML paste would: a heading at a
+ * level the field doesn't allow becomes a paragraph, and marks the field doesn't have are dropped.
+ * Nodes the field doesn't have make the slice unbuildable, which the paste handler deals with.
+ * A link's `id` is dropped so a copy doesn't repeat it on the page. Anything the editor can't know,
+ * such as which volumes or entries the field allows, is checked by the server on save.
+ */
+function conformPastedSlice(slice: OpaqueSliceJson, schema: Schema, headingLevels?: readonly number[]): OpaqueSliceJson {
+    const conform = (node: CanonicalNode): CanonicalNode => {
+        let next: CanonicalNode = { ...node };
+        if (next.type === 'heading' && headingLevels?.length && !headingLevels.includes(Number(next.attrs?.level))) {
+            const { level: _level, ...attrs } = next.attrs ?? {};
+            next = { ...next, type: 'paragraph', attrs };
+        }
+        if (next.marks) {
+            const marks = next.marks
+                .filter((mark) => schema.marks[mark.type] !== undefined)
+                .map((mark) => (mark.type === 'link' && mark.attrs?.id != null ? { ...mark, attrs: { ...mark.attrs, id: null } } : mark));
+            if (marks.length) next.marks = marks;
+            else delete next.marks;
+        }
+        if (next.content) next.content = next.content.map(conform);
+        return next;
+    };
+    return { ...slice, content: slice.content.map(conform) };
+}
+
 const ELEMENT_LINK_TYPES = new Set(['entry', 'asset', 'category']);
 
 /**
@@ -430,6 +469,8 @@ let nextPendingPaste = 1;
 export const OpaqueClipboard = Extension.create<{
     schemaIdentity: IdentitySchema;
     insertableBlockTypeUids: string[];
+    /** The heading levels the field allows. All levels when not given. */
+    headingLevels?: readonly number[];
     beforeCopy?: () => void;
     captureForCopy?: <T>(input: T) => T;
     /**
@@ -446,6 +487,7 @@ export const OpaqueClipboard = Extension.create<{
         const beforeCopy = this.options.beforeCopy;
         const captureForCopy = this.options.captureForCopy;
         const prefetchPasted = this.options.prefetchPasted;
+        const headingLevels = this.options.headingLevels;
         /**
          * Rich text with element links, new-window links or images also goes on
          * the private clipboard, so a copy or cut pasted into a Vizy field keeps
@@ -584,7 +626,7 @@ export const OpaqueClipboard = Extension.create<{
                             // Only loading stored content may carry legacy attributes.
                             const validated = stripLegacyCarriers(validateOpaqueSlice(parsed));
                             assertInsertableBlockTypes(validated, insertableBlockTypes);
-                            json = regenerateAuthoredUids(validated, undefined, schemaIdentity);
+                            json = conformPastedSlice(regenerateAuthoredUids(validated, undefined, schemaIdentity), view.state.schema, headingLevels);
                             if (richText) Slice.fromJSON(view.state.schema, json);
                         } catch (error) {
                             // Rich text this field can't hold, such as an image in a field
