@@ -520,9 +520,13 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
             $serialized = Vizy::$plugin->getDocuments()->serializeForPersistence($value);
             // After-save acknowledgements and upload finalization must observe
             // the exact snapshot written to the content row, including anchor UIDs.
-            $element->setFieldValue($this->handle, Vizy::$plugin->getDocuments()->normalizeValue($serialized, $element, $this));
+            $stored = Vizy::$plugin->getDocuments()->normalizeValue($serialized, $element, $this);
+            $element->setFieldValue($this->handle, $stored);
 
-            return $serialized;
+            // Craft's `:empty:` and "is empty" filters only match a missing value, so a
+            // document with no content at all is stored as null, as Craft's own fields
+            // do. Blank paragraphs are authored content and are stored as they are.
+            return $stored->content()->nodes() === [] ? null : $serialized;
         }
 
         return parent::serializeValueForDb($value, $element);

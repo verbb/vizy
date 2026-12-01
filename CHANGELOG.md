@@ -12,6 +12,7 @@
 - The From Vizy review now compares the copy with what a CKEditor or Redactor field keeps after its HTML Purifier config, and lists content the field removes, such as unsupported embeds, details, task lists, layout columns, ruby text and footnote markup. Strict copies of that content now need `--allowLossy`, including content migrations generated before this release, which need regenerating with `--allowLossy` or `$strict = false`.
 - The From Vizy review now notes when a copy to CKEditor or Redactor keeps links to entries, assets or categories as their current URLs, because the destination field doesn’t store them as references, so they won’t update if those URLs change.
 - Improved the performance of the Vizy 3 upgrade on large sites. The snapshot it takes before upgrading now loads only the elements that use the upgraded fields.
+- A Vizy field cleared of all content is now stored as empty, so `:empty:`, `:notempty:` and the “is empty” and “has a value” filters match it, as they do for Craft’s own fields. Fields cleared before this release need their entries resaved to match.
 
 ### Deprecated
 - Deprecated `renderHtml()` and `renderNode()` on nodes from a Vizy field’s `all()` and `query()`. Use `render()` with node and mark templates instead.
