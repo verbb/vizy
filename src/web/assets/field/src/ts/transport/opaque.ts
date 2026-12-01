@@ -382,6 +382,30 @@ function privateSliceContent(slice: unknown): { containsPrivate: boolean; contai
     return { containsPrivate, containsOpaque };
 }
 
+const ELEMENT_LINK_TYPES = new Set(['entry', 'asset', 'category']);
+
+/**
+ * Whether a rich-text slice holds anything the editor's own HTML can't carry
+ * back in: element links, new-window links and images. Their parse rules only
+ * read ordinary HTML, so pasted HTML can't forge element links.
+ */
+function needsPrivateRichText(slice: unknown): boolean {
+    const isLossyLink = (mark: unknown): boolean => {
+        if (!mark || typeof mark !== 'object') return false;
+        const { type, attrs } = mark as { type?: unknown; attrs?: Record<string, unknown> | null };
+        return type === 'link' && (ELEMENT_LINK_TYPES.has(String(attrs?.type)) || attrs?.newWindow === true);
+    };
+    const walk = (value: unknown): boolean => {
+        if (!value || typeof value !== 'object') return false;
+        const node = value as { type?: unknown; marks?: unknown; content?: unknown };
+        if (node.type === 'image') return true;
+        if (Array.isArray(node.marks) && node.marks.some(isLossyLink)) return true;
+        return Array.isArray(node.content) && node.content.some(walk);
+    };
+    const content = slice && typeof slice === 'object' ? (slice as { content?: unknown }).content : null;
+    return Array.isArray(content) && content.some(walk);
+}
+
 function assertInsertableBlockTypes(slice: OpaqueSliceJson, insertable: ReadonlySet<string>): void {
     const walk = (node: CanonicalNode, path: string): void => {
         if (node.type === 'vizyBlock') {
@@ -422,11 +446,38 @@ export const OpaqueClipboard = Extension.create<{
         const beforeCopy = this.options.beforeCopy;
         const captureForCopy = this.options.captureForCopy;
         const prefetchPasted = this.options.prefetchPasted;
+        /**
+         * Rich text with element links, new-window links or images also goes on
+         * the private clipboard, so a copy or cut pasted into a Vizy field keeps
+         * them. Other apps still get the browser's usual text and HTML.
+         */
+        const copyRichText = (view: EditorView, event: ClipboardEvent, clipboard: DataTransfer, cut: boolean): boolean => {
+            const content = view.state.selection.content();
+            const slice = content.toJSON();
+            if (!needsPrivateRichText(slice)) return false;
+            const encoded = JSON.stringify(slice);
+            try {
+                // Too large for the private clipboard: use the HTML as before.
+                validateOpaqueSlice(JSON.parse(encoded));
+            } catch {
+                return false;
+            }
+            const { dom, text } = view.serializeForClipboard(content);
+            clipboard.setData('text/html', dom.innerHTML);
+            clipboard.setData('text/plain', text);
+            clipboard.setData(OPAQUE_CLIPBOARD_MIME, encoded);
+            event.preventDefault();
+            if (cut && view.editable) {
+                view.dispatch(view.state.tr.deleteSelection().setMeta('uiEvent', 'cut').scrollIntoView());
+            }
+            return true;
+        };
         const copySelection = (view: EditorView, event: ClipboardEvent, cut: boolean): boolean => {
             const clipboard = event.clipboardData;
             let slice = view.state.selection.content().toJSON();
             let inspection = privateSliceContent(slice);
-            if (!clipboard || !inspection.containsPrivate) return false;
+            if (!clipboard) return false;
+            if (!inspection.containsPrivate) return copyRichText(view, event, clipboard, cut);
             const rejectOpaqueClipboard = (): boolean => {
                 event.preventDefault();
                 view.dom.dispatchEvent(new CustomEvent('vizy-clipboard-rejected', {
@@ -509,7 +560,6 @@ export const OpaqueClipboard = Extension.create<{
                     paste(view, event) {
                         const encoded = event.clipboardData?.getData(OPAQUE_CLIPBOARD_MIME);
                         if (!encoded) return false;
-                        event.preventDefault();
                         const reject = (error: unknown): void => {
                             // A malformed private payload is consumed without mutation.
                             view.dom.dispatchEvent(new CustomEvent('vizy-clipboard-rejected', {
@@ -523,19 +573,30 @@ export const OpaqueClipboard = Extension.create<{
                             }));
                         };
                         let json: OpaqueSliceJson;
+                        let richText = false;
                         try {
                             const parsed = JSON.parse(encoded);
-                            if (privateSliceContent(parsed).containsOpaque) {
+                            const inspection = privateSliceContent(parsed);
+                            richText = !inspection.containsPrivate;
+                            if (inspection.containsOpaque) {
                                 throw new TransportIntegrityError('opaqueClipboardUnsupported', '$clipboard');
                             }
                             // Only loading stored content may carry legacy attributes.
                             const validated = stripLegacyCarriers(validateOpaqueSlice(parsed));
                             assertInsertableBlockTypes(validated, insertableBlockTypes);
                             json = regenerateAuthoredUids(validated, undefined, schemaIdentity);
+                            if (richText) Slice.fromJSON(view.state.schema, json);
                         } catch (error) {
+                            // Rich text this field can't hold, such as an image in a field
+                            // without images, pastes from its HTML copy as it always has.
+                            if (richText && (event.clipboardData?.getData('text/html') || event.clipboardData?.getData('text/plain'))) {
+                                return false;
+                            }
+                            event.preventDefault();
                             reject(error);
                             return true;
                         }
+                        event.preventDefault();
                         const insert = (discard?: (() => void) | void, pendingId?: number): void => {
                             try {
                                 const slice = Slice.fromJSON(view.state.schema, json);

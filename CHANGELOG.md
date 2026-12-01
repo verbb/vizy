@@ -39,6 +39,7 @@
 - Fixed editing content upgraded from Vizy 3 removing image transforms, classes and data attributes added by Vizy 3 custom formatting, and table column widths, which changed how the content looked on the front end.
 - Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” on multi-site installs, when a Vizy field linked to an entry in a section that isn’t enabled for every site. New `#entry:` links fixed to a site the entry isn’t in are now refused in the site being saved.
 - Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” after adding a line break, footnote or emoji inside a link to an element the author can’t select, such as a deleted entry.
+- Fixed copying or cutting and pasting text in a Vizy field losing links to entries, assets and categories, images, and the “Open in new window” setting on links. Pasted content now follows the field’s Editor Config, as pasted HTML does.
 
 ## 4.1.1 - 2026-11-30
 
