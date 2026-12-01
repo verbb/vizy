@@ -73,6 +73,12 @@ type ConfiguratorState = {
     availableBlockTypes: BlockTypeSummary[];
 };
 
+type AvailabilityPanelResponse = {
+    html?: string;
+    headHtml?: string;
+    bodyHtml?: string;
+};
+
 type CraftGlobals = typeof window & {
     Craft?: {
         t: (category: string, message: string, params?: Record<string, unknown>) => string;
@@ -111,6 +117,7 @@ class VizyFieldSettingsElement extends LitElement {
     #state: ConfiguratorState = { groups: [], blockTypes: {}, availableBlockTypes: [] };
     #pickerGroupsInputName = 'blockTypePickerGroups';
     #availabilityWarning = '';
+    #availabilityRequests = new Map<string, Promise<AvailabilityDialog | null>>();
 
     connectedCallback(): void {
         super.connectedCallback();
@@ -389,9 +396,7 @@ class VizyFieldSettingsElement extends LitElement {
     }
 
     async #openAvailabilityConditions(uid: string): Promise<void> {
-        const host = this.parentElement;
-        const dialogs = host?.querySelectorAll<AvailabilityDialog>('[data-vizy-block-availability-panel]');
-        const dialog = [...(dialogs ?? [])].find((item) => item.dataset.vizyBlockAvailabilityPanel === uid);
+        const dialog = this.#availabilityDialog(uid) ?? await this.#loadAvailabilityDialog(uid);
         if (!dialog) {
             this.#availabilityWarning = t('Save the field before adding availability conditions to this new block type.');
             this.#changed();
@@ -402,6 +407,56 @@ class VizyFieldSettingsElement extends LitElement {
         this.#changed();
         await dialog.updateComplete;
         await dialog.show();
+    }
+
+    #availabilityDialog(uid: string): AvailabilityDialog | undefined {
+        const dialogs = this.parentElement?.querySelectorAll<AvailabilityDialog>('[data-vizy-block-availability-panel]');
+        return [...(dialogs ?? [])].find((item) => item.dataset.vizyBlockAvailabilityPanel === uid);
+    }
+
+    /**
+     * The settings page only renders conditions for the block types the field
+     * already uses, so a type picked here fetches its panel on first open. It is
+     * added next to the others, inside the field settings form, so it posts with
+     * them, and Craft's builder scripts run once it is in place.
+     */
+    #loadAvailabilityDialog(uid: string): Promise<AvailabilityDialog | null> {
+        const pending = this.#availabilityRequests.get(uid);
+        if (pending) return pending;
+
+        const request = this.#requestAvailabilityDialog(uid).finally(() => {
+            this.#availabilityRequests.delete(uid);
+        });
+        this.#availabilityRequests.set(uid, request);
+
+        return request;
+    }
+
+    async #requestAvailabilityDialog(uid: string): Promise<AvailabilityDialog | null> {
+        const Craft = window.Craft;
+        const host = this.parentElement;
+        if (!Craft?.sendActionRequest || !host) return null;
+
+        try {
+            // The namespace the settings rendered in, so the panel's inputs post with them.
+            const { data } = await Craft.sendActionRequest<AvailabilityPanelResponse>('POST', 'vizy/field/availability-panel', {
+                data: { uid, namespace: this.getAttribute('data-availability-namespace') ?? '' },
+            });
+
+            const template = document.createElement('template');
+            template.innerHTML = data.html ?? '';
+            const dialog = [...template.content.querySelectorAll<AvailabilityDialog>('[data-vizy-block-availability-panel]')]
+                .find((item) => item.dataset.vizyBlockAvailabilityPanel === uid);
+            if (!dialog) return null;
+
+            host.append(dialog);
+            await Craft.appendHeadHtml?.(data.headHtml ?? '');
+            await Craft.appendBodyHtml?.(data.bodyHtml ?? '');
+
+            return dialog;
+        } catch {
+            return null;
+        }
     }
 
     #onAvailabilityPanelClick = (event: Event): void => {

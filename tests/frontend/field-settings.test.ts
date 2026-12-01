@@ -171,6 +171,77 @@ describe('vizy field settings configurator', () => {
         await vi.waitFor(() => expect(dialog.open).toBe(false));
     });
 
+    it('loads the availability conditions of a block type picked before saving', async () => {
+        const requests: Array<{ action: string; data: unknown }> = [];
+        const appended: string[] = [];
+        element.setAttribute('data-availability-namespace', 'types[Vizy]');
+        (window as unknown as { Craft: unknown }).Craft = {
+            t: (_category: string, message: string) => message,
+            sendActionRequest: async (_method: string, action: string, options: { data: unknown }) => {
+                requests.push({ action, data: options.data });
+                return {
+                    data: {
+                        html: `<pk-dialog data-vizy-block-availability-panel="${TYPE_C}" label="Gamma availability">`
+                            + '<input name="types[Vizy][blockTypeAvailabilityConditions][c][userCondition][class]">'
+                            + '<pk-button data-vizy-close-block-availability></pk-button></pk-dialog>',
+                        headHtml: '<style data-head></style>',
+                        bodyHtml: '<script data-body></script>',
+                    },
+                };
+            },
+            appendHeadHtml: async (html: string) => { appended.push(html); },
+            appendBodyHtml: async (html: string) => { appended.push(html); },
+        };
+
+        element.addExistingBlock('group-2', TYPE_C);
+        await element.updateComplete;
+        selectBlockMenu(element, TYPE_C, 'availability');
+
+        const dialog = await vi.waitFor(() => {
+            const found = element.parentElement?.querySelector<HTMLElement & { open: boolean }>(
+                `[data-vizy-block-availability-panel="${TYPE_C}"]`,
+            );
+            expect(found?.open).toBe(true);
+            return found!;
+        });
+
+        // Craft's builder scripts run once the panel is in the field settings form.
+        expect(requests).toEqual([{
+            action: 'vizy/field/availability-panel',
+            data: { uid: TYPE_C, namespace: 'types[Vizy]' },
+        }]);
+        expect(appended).toEqual(['<style data-head></style>', '<script data-body></script>']);
+        expect(element.querySelector('.vizy-availability-warning')).toBeNull();
+
+        dialog.querySelector<HTMLElement>('[data-vizy-close-block-availability]')!.click();
+        await vi.waitFor(() => expect(dialog.open).toBe(false));
+
+        // Opening it again reuses the loaded panel and its state.
+        selectBlockMenu(element, TYPE_C, 'availability');
+        await vi.waitFor(() => expect(dialog.open).toBe(true));
+        expect(requests).toHaveLength(1);
+        expect(element.parentElement?.querySelectorAll(`[data-vizy-block-availability-panel="${TYPE_C}"]`)).toHaveLength(1);
+    });
+
+    it('asks for a save when a picked block type’s availability conditions can’t be loaded', async () => {
+        (window as unknown as { Craft: unknown }).Craft = {
+            t: (_category: string, message: string) => message,
+            sendActionRequest: async () => {
+                throw new Error('Request failed');
+            },
+            appendHeadHtml: async () => {},
+            appendBodyHtml: async () => {},
+        };
+
+        element.addExistingBlock('group-2', TYPE_C);
+        await element.updateComplete;
+        selectBlockMenu(element, TYPE_C, 'availability');
+
+        await vi.waitFor(() => expect(element.querySelector('.vizy-availability-warning')?.textContent)
+            .toContain('Save the field before adding availability conditions to this new block type.'));
+        expect(element.parentElement?.querySelector(`[data-vizy-block-availability-panel="${TYPE_C}"]`)).toBeNull();
+    });
+
     it('nudges a block type down through its row menu', async () => {
         selectBlockMenu(element, TYPE_A, 'move-down');
         await element.updateComplete;

@@ -1,0 +1,20 @@
+{# One Block Type's availability conditions in a Vizy field's settings. Rendered with the
+   settings page, or on its own by `vizy/field/availability-panel`. #}
+<pk-dialog
+    class="vizy-block-availability-dialog"
+    data-vizy-block-availability-panel="{{ panel.uid }}"
+    label="{{ '{name} availability'|t('vizy', {name: panel.name}) }}"
+    description="{{ 'These conditions control new insertions only. Existing blocks remain editable.'|t('vizy') }}"
+>
+    <div class="vizy-block-availability-dialog-body">
+        {{ panel.userConditionHtml|raw }}
+        {{ panel.elementConditionHtml|raw }}
+    </div>
+
+    <pk-button
+        slot="footer"
+        type="button"
+        variant="primary"
+        data-vizy-close-block-availability
+    >{{ 'Done'|t('app') }}</pk-button>
+</pk-dialog>

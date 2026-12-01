@@ -66,6 +66,7 @@
 - Fixed adding and duplicating Blocks, and Block fields shown by a condition, failing in a control panel served over plain HTTP, such as a local `http://*.test` site. Adding layouts, pasting Word footnotes and adding Block groups in field settings failed there too.
 - Fixed Save and add another on entries with a Vizy field showing “Changes could not be saved” after the entry had saved, and creating empty drafts. Saving these entries also shows Craft’s “Entry saved.” notice again and refreshes other tabs open on the entry.
 - Fixed Vizy recording a content recovery record for every site each time a multi-site entry was saved, which slowed saves and left fewer whole earlier versions to restore.
+- Fixed Vizy field settings loading slowly, and failing to save under PHP’s default `max_input_vars`, on sites with many Block Types. Availability conditions are now only included for the Block Types the field uses, and load when you open them for a newly added one.
 
 ## 4.1.1 - 2026-11-30
 

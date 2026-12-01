@@ -23,29 +23,13 @@
     <vizy-field-settings
         data-initial="{{ configuratorInitial|json_encode|e('html_attr') }}"
         data-picker-groups-name="{{ pickerGroupsInputName|e('html_attr') }}"
+        data-availability-namespace="{{ availabilityPanelNamespace|default('')|e('html_attr') }}"
     ></vizy-field-settings>
 
     {# These dialogs stay in the field form's light DOM so Craft's native
        condition builders keep their registered behaviour and submit normally. #}
     {% for panel in availabilityConditionPanels|default([]) %}
-        <pk-dialog
-            class="vizy-block-availability-dialog"
-            data-vizy-block-availability-panel="{{ panel.uid }}"
-            label="{{ '{name} availability'|t('vizy', {name: panel.name}) }}"
-            description="{{ 'These conditions control new insertions only. Existing blocks remain editable.'|t('vizy') }}"
-        >
-            <div class="vizy-block-availability-dialog-body">
-                {{ panel.userConditionHtml|raw }}
-                {{ panel.elementConditionHtml|raw }}
-            </div>
-
-            <pk-button
-                slot="footer"
-                type="button"
-                variant="primary"
-                data-vizy-close-block-availability
-            >{{ 'Done'|t('app') }}</pk-button>
-        </pk-dialog>
+        {% include 'vizy/field/_availability-panel' with { panel: panel } only %}
     {% endfor %}
 {% endset %}
 

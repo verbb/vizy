@@ -104,6 +104,52 @@ class FieldController extends Controller
         ]);
     }
 
+    /**
+     * Availability conditions for a Block Type picked in a Vizy field's settings before the field
+     * is saved. The settings page only renders them for the types the field already uses.
+     */
+    public function actionAvailabilityPanel(): Response
+    {
+        $this->requireCpRequest();
+        $this->requirePostRequest();
+        $this->requireAcceptsJson();
+        $this->requireAdmin();
+
+        $uid = (string)$this->request->getRequiredBodyParam('uid');
+        $namespace = (string)$this->request->getBodyParam('namespace', '');
+
+        if (!StringHelper::isUUID($uid)) {
+            throw new BadRequestHttpException('Invalid Block Type UID.');
+        }
+
+        // The namespace the settings page rendered in, such as `types[verbb\vizy\fields\VizyField]`.
+        // It is written into input names, so it is limited to the characters those use.
+        if (!preg_match('/^[A-Za-z0-9_\-\[\]\\\\]*$/', $namespace)) {
+            throw new BadRequestHttpException('Invalid namespace.');
+        }
+
+        $blockType = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($uid);
+
+        if (!$blockType) {
+            throw new BadRequestHttpException("Invalid Block Type UID: {$uid}.");
+        }
+
+        // A type picked before saving has no stored conditions, so a new field's empty ones apply.
+        $view = Craft::$app->getView();
+        $html = $view->namespaceInputs(
+            static fn(): string => $view->renderTemplate('vizy/field/_availability-panel', [
+                'panel' => (new VizyField())->getBlockTypeAvailabilityPanel($uid, $blockType->name),
+            ]),
+            $namespace !== '' ? $namespace : null,
+        );
+
+        return $this->asJson([
+            'html' => $html,
+            'headHtml' => $view->getHeadHtml(),
+            'bodyHtml' => $view->getBodyHtml(),
+        ]);
+    }
+
     public function actionCreateMatrixEntry()
     {
         $this->requireCpRequest();

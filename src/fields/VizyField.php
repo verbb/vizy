@@ -386,48 +386,18 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
         // Craft's native condition builders remain outside the Lit-managed
         // configurator DOM so their HTMX state and registered scripts survive
-        // row reorders. Every known type (and unchanged missing reference) gets
-        // a panel, allowing picker selections to be configured before save and
-        // preserving conditions while a referenced global type is unavailable.
+        // row reorders. Each type the field uses (including an unchanged missing
+        // reference) gets a panel, which keeps its stored conditions posting while
+        // a referenced global type is unavailable. Only these types can have stored
+        // conditions, since saving drops the rest. A type picked in the
+        // configurator before saving fetches its panel from
+        // `vizy/field/availability-panel`, so the page doesn't carry two builders
+        // for every global type.
         $availabilityConditionPanels = [];
 
         if (Craft::$app->getRequest() instanceof \craft\web\Request) {
-            $conditionPanelSummaries = [];
-
-            foreach ([...$availableBlockTypes, ...array_values($blockTypeSummaries)] as $summary) {
-                $conditionPanelSummaries[$summary['uid']] = $summary;
-            }
-
-            foreach ($conditionPanelSummaries as $summary) {
-                $uid = $summary['uid'];
-                $config = $this->blockTypeAvailabilityConditions[$uid] ?? [];
-
-                $userCondition = $this->_availabilityCondition($config['userCondition'] ?? null)
-                    ?? User::createCondition();
-                $userCondition->mainTag = 'div';
-                $userCondition->id = "vizy-block-user-condition-{$uid}";
-                $userCondition->name = "blockTypeAvailabilityConditions[{$uid}][userCondition]";
-                $userCondition->forProjectConfig = true;
-
-                $elementCondition = $this->_availabilityCondition($config['elementCondition'] ?? null)
-                    ?? Entry::createCondition();
-                $elementCondition->mainTag = 'div';
-                $elementCondition->id = "vizy-block-entry-condition-{$uid}";
-                $elementCondition->name = "blockTypeAvailabilityConditions[{$uid}][elementCondition]";
-                $elementCondition->forProjectConfig = true;
-
-                $availabilityConditionPanels[] = [
-                    'uid' => $uid,
-                    'name' => $summary['name'],
-                    'userConditionHtml' => Cp::fieldHtml($userCondition->getBuilderHtml(), [
-                        'label' => Craft::t('app', 'Current User Condition'),
-                        'instructions' => Craft::t('vizy', 'Only allow this block type to be inserted by users who match the following rules.'),
-                    ]),
-                    'elementConditionHtml' => Cp::fieldHtml($elementCondition->getBuilderHtml(), [
-                        'label' => Craft::t('vizy', 'Entry Condition'),
-                        'instructions' => Craft::t('vizy', 'Only allow this block type to be inserted when editing entries that match the following rules.'),
-                    ]),
-                ];
+            foreach ($blockTypeSummaries as $summary) {
+                $availabilityConditionPanels[] = $this->getBlockTypeAvailabilityPanel($summary['uid'], $summary['name']);
             }
         }
 
@@ -442,6 +412,8 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
                 'availableBlockTypes' => $availableBlockTypes,
             ],
             'availabilityConditionPanels' => $availabilityConditionPanels,
+            // The namespace these settings render in, so a panel fetched later posts with them.
+            'availabilityPanelNamespace' => $view->getNamespace(),
             'volumeOptions' => $volumeOptions,
             'sourceOptions' => $sourceOptions,
             'transformOptions' => $transformOptions,
@@ -457,6 +429,43 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
                 ], ...$transformOptions,
             ],
         ]);
+    }
+
+    /**
+     * The user and Entry condition builders for one Block Type's availability in this field, as
+     * rendered in its settings. The settings page renders these for the types it uses, and
+     * `vizy/field/availability-panel` renders one for a type picked before the field is saved.
+     */
+    public function getBlockTypeAvailabilityPanel(string $uid, string $name): array
+    {
+        $config = $this->blockTypeAvailabilityConditions[$uid] ?? [];
+
+        $userCondition = $this->_availabilityCondition($config['userCondition'] ?? null)
+            ?? User::createCondition();
+        $userCondition->mainTag = 'div';
+        $userCondition->id = "vizy-block-user-condition-{$uid}";
+        $userCondition->name = "blockTypeAvailabilityConditions[{$uid}][userCondition]";
+        $userCondition->forProjectConfig = true;
+
+        $elementCondition = $this->_availabilityCondition($config['elementCondition'] ?? null)
+            ?? Entry::createCondition();
+        $elementCondition->mainTag = 'div';
+        $elementCondition->id = "vizy-block-entry-condition-{$uid}";
+        $elementCondition->name = "blockTypeAvailabilityConditions[{$uid}][elementCondition]";
+        $elementCondition->forProjectConfig = true;
+
+        return [
+            'uid' => $uid,
+            'name' => $name,
+            'userConditionHtml' => Cp::fieldHtml($userCondition->getBuilderHtml(), [
+                'label' => Craft::t('app', 'Current User Condition'),
+                'instructions' => Craft::t('vizy', 'Only allow this block type to be inserted by users who match the following rules.'),
+            ]),
+            'elementConditionHtml' => Cp::fieldHtml($elementCondition->getBuilderHtml(), [
+                'label' => Craft::t('vizy', 'Entry Condition'),
+                'instructions' => Craft::t('vizy', 'Only allow this block type to be inserted when editing entries that match the following rules.'),
+            ]),
+        ];
     }
 
     public function normalizeValue(mixed $value, ElementInterface $element = null): CanonicalVizyDocument
