@@ -450,4 +450,57 @@ class VizyFixtureFactory
         return $entry;
     }
 
+    /**
+     * An entry in a new section enabled for one site only, like a regional news section.
+     */
+    public static function entryInSiteOnlySection(Site $site, string $title): Entry
+    {
+        $handle = 'vizySiteOnly' . str_replace('-', '', StringHelper::UUID());
+        $entryType = new EntryType([
+            'name' => 'Site Only ' . $handle,
+            'handle' => $handle,
+            'hasTitleField' => true,
+        ]);
+
+        if (!Craft::$app->getEntries()->saveEntryType($entryType)) {
+            throw new RuntimeException('Failed creating site-only entry type: ' . json_encode($entryType->getErrors()));
+        }
+
+        $section = new Section([
+            'name' => 'Site Only ' . $handle,
+            'handle' => $handle,
+            'type' => Section::TYPE_CHANNEL,
+            'enableVersioning' => false,
+        ]);
+        $section->setEntryTypes([$entryType]);
+        $section->setSiteSettings([
+            new Section_SiteSettings([
+                'siteId' => $site->id,
+                'enabledByDefault' => true,
+                'hasUrls' => true,
+                'uriFormat' => $handle . '/{slug}',
+                'template' => '',
+            ]),
+        ]);
+
+        if (!Craft::$app->getEntries()->saveSection($section)) {
+            throw new RuntimeException('Failed creating site-only section: ' . json_encode($section->getErrors()));
+        }
+
+        $entry = new Entry([
+            'sectionId' => $section->id,
+            'typeId' => $entryType->id,
+            'siteId' => $site->id,
+            'title' => $title,
+            'slug' => StringHelper::toKebabCase($title) . '-' . StringHelper::randomString(4),
+            'enabled' => true,
+        ]);
+
+        if (!Craft::$app->getElements()->saveElement($entry)) {
+            throw new RuntimeException('Failed saving site-only entry: ' . json_encode($entry->getErrors()));
+        }
+
+        return $entry;
+    }
+
 }

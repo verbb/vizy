@@ -37,6 +37,7 @@
 - Fixed Vizy 3 editor configs with a “formatting” button but no “formatting” options losing the Formatting dropdown after the upgrade. The dropdown now shows Vizy 3’s default options, in the button’s position in the toolbar.
 - Fixed Vizy 3 templates that render each node with `node.renderHtml()` from `all()` or `query()` showing nothing for those nodes, or failing in devMode.
 - Fixed editing content upgraded from Vizy 3 removing image transforms, classes and data attributes added by Vizy 3 custom formatting, and table column widths, which changed how the content looked on the front end.
+- Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” on multi-site installs, when a Vizy field linked to an entry in a section that isn’t enabled for every site. New `#entry:` links fixed to a site the entry isn’t in are now refused in the site being saved.
 
 ## 4.1.1 - 2026-11-30
 

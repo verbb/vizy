@@ -877,3 +877,93 @@ it('keeps the time zone of Block dates sent back by handle over MCP', function()
     expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['starts']])->toBe($tokyo)
         ->and(mcpValuesBlockValue($f, $saved, 'label'))->toBe('Launch party');
 });
+
+/**
+ * A Vizy field copied to two sites, an entry using it on the first site and an author who can
+ * edit that entry on both sites.
+ */
+function mcpMultisiteFixture(): array
+{
+    [$siteA, $siteB] = VizyFixtureFactory::ensureSites(2);
+    $field = mcpSavedField(new VizyField([
+        'name' => 'MCP Multisite',
+        'handle' => 'mcpMultisite' . StringHelper::randomString(5),
+        'editorConfig' => 'standard',
+    ]));
+    $section = VizyFixtureFactory::multisiteSection($field, 2, [$siteA, $siteB]);
+    $owner = VizyFixtureFactory::entryOnSite($section, $field, $siteA, 'MCP multisite owner', VizyFixtureFactory::paragraphDocument('Intro'));
+    Vizy::$plugin->getContentBaselines()->clear();
+
+    $author = new User([
+        'username' => 'mcpsites' . StringHelper::randomString(6),
+        'email' => StringHelper::randomString(8) . '@example.test',
+        'active' => true,
+        'pending' => false,
+    ]);
+    expect(Craft::$app->getElements()->saveElement($author))->toBeTrue();
+    $permissions = Craft::$app->getUserPermissions();
+
+    foreach (['_allPermissions', '_allPermissionNames'] as $property) {
+        (new ReflectionProperty($permissions, $property))->setValue($permissions, null);
+    }
+
+    $permissions->saveUserPermissions($author->id, [
+        'accessCp',
+        "editSite:$siteA->uid",
+        "editSite:$siteB->uid",
+        "viewEntries:$section->uid",
+        "saveEntries:$section->uid",
+        "viewPeerEntries:$section->uid",
+        "savePeerEntries:$section->uid",
+    ]);
+
+    return [
+        'admin' => AssetSpikeFixture::ensureAdminUser(),
+        'author' => User::find()->id($author->id)->one(),
+        'field' => $field,
+        'owner' => $owner,
+        'siteA' => $siteA,
+        'siteB' => $siteB,
+    ];
+}
+
+function mcpLinkDocument(array $linkAttrs, string $text = 'regional news'): array
+{
+    return ['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => [
+        ['type' => 'paragraph', 'content' => [
+            ['type' => 'text', 'text' => 'Read the '],
+            ['type' => 'text', 'text' => $text, 'marks' => [['type' => 'link', 'attrs' => $linkAttrs]]],
+        ]],
+    ]];
+}
+
+it('saves a link to an entry in one site only over MCP', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpMultisiteFixture();
+    $target = VizyFixtureFactory::entryInSiteOnlySection($f['siteA'], 'MCP regional news');
+
+    $saved = mcpUpdate($f, $f['admin'], mcpLinkDocument(['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current']));
+
+    expect(json_encode($saved->getFieldValue($f['field']->handle)->toArray()))->toContain($target->uid);
+});
+
+it('still refuses new links to entries that are unavailable over MCP', function(Closure $link) {
+    mcpSkipBeforeCraft512();
+    $f = mcpMultisiteFixture();
+    $target = VizyFixtureFactory::entryInSiteOnlySection($f['siteA'], 'MCP private news');
+    [$user, $attrs] = $link($f, $target);
+
+    expect(fn() => mcpUpdate($f, $f[$user], mcpLinkDocument($attrs)))
+        ->toThrow(ToolCallException::class, 'unavailable for this field or user');
+    expect(json_encode(Entry::find()->id($f['owner']->id)->siteId($f['siteA']->id)->status(null)->one()->getFieldValue($f['field']->handle)->toArray()))
+        ->not->toContain($target->uid);
+})->with([
+    'an entry the author can’t view' => [fn(array $f, Entry $target) => [
+        'author',
+        ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current'],
+    ]],
+    'an entry fixed to a site it isn’t in' => [fn(array $f, Entry $target) => [
+        'admin',
+        ['type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'fixed', 'siteUid' => $f['siteB']->uid],
+    ]],
+]);

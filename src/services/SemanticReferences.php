@@ -30,7 +30,16 @@ final class SemanticReferences extends Component
     // Public Methods
     // =========================================================================
 
-    public function violations(VizyDocument $candidate, ?VizyDocument $baseline): array
+    /**
+     * Craft saves a field's copy in each of the owner's other sites after the
+     * site being edited. `$sourceSiteId` is the site the content was saved in.
+     * A reference that follows the owner's site is also accepted when the
+     * target is available there, so a target that only exists in that site
+     * doesn't block the copies. Rendering already drops the link where the
+     * target is missing. References by slug get no fallback, because a slug
+     * can be a different element in each site.
+     */
+    public function violations(VizyDocument $candidate, ?VizyDocument $baseline, ?int $sourceSiteId = null): array
     {
         $trusted = $baseline ? $this->_inventory($baseline) : [];
         $used = [];
@@ -46,11 +55,22 @@ final class SemanticReferences extends Component
                 continue;
             }
 
-            if (!array_key_exists($key, $decisions)) {
-                $decisions[$key] = $this->_allows($reference);
+            // A fixed-site reference and one that follows the site can share a
+            // key, and only the second may use the source site.
+            $decisionKey = $key . '|' . ($reference['followsSite'] ? 'follows' : 'fixed');
+
+            if (!array_key_exists($decisionKey, $decisions)) {
+                $decisions[$decisionKey] = $this->_allows($reference)
+                    || (
+                        $reference['followsSite']
+                        && $reference['lookup'] !== 'ref'
+                        && $sourceSiteId !== null
+                        && $sourceSiteId !== $reference['siteId']
+                        && $this->_allows([...$reference, 'siteId' => $sourceSiteId])
+                    );
             }
 
-            if (!$decisions[$key]) {
+            if (!$decisions[$decisionKey]) {
                 $violations[] = "A new or changed Vizy {$reference['usage']} references an element that is unavailable for this field or user.";
             }
         }
@@ -58,9 +78,9 @@ final class SemanticReferences extends Component
         return array_values(array_unique($violations));
     }
 
-    public function assertAuthorized(VizyDocument $candidate, ?VizyDocument $baseline): void
+    public function assertAuthorized(VizyDocument $candidate, ?VizyDocument $baseline, ?int $sourceSiteId = null): void
     {
-        $violations = $this->violations($candidate, $baseline);
+        $violations = $this->violations($candidate, $baseline, $sourceSiteId);
 
         if ($violations !== []) {
             throw new InvalidDocumentException($violations[0]);
@@ -194,9 +214,11 @@ final class SemanticReferences extends Component
             yield $this->_uidReference($field, $document, $attrs, $elementType, $targetUid, 'link');
         }
 
+        // Element refs in a link's href or value resolve in the link's own
+        // site, as Link::resolveHref() does when rendering.
         foreach (['href', 'value'] as $attribute) {
             if (is_string($attrs[$attribute] ?? null)) {
-                yield from $this->_legacyReferences($field, $document, $attrs[$attribute], 'link');
+                yield from $this->_legacyReferences($field, $document, $attrs[$attribute], 'link', $attrs);
             }
         }
     }
@@ -206,6 +228,7 @@ final class SemanticReferences extends Component
         VizyDocument $document,
         string $value,
         string $usage,
+        array $linkAttrs = [],
     ): iterable {
         preg_match_all(
             '/(?:#|%23)(entry|asset|category):(\d+)(?:@(\d+))?/i',
@@ -220,16 +243,15 @@ final class SemanticReferences extends Component
                 'category' => Category::class,
                 'entry' => Entry::class,
             };
-            $siteId = isset($match[3]) && $match[3] !== ''
-                ? (int)$match[3]
-                : $this->_siteId([], $document);
+            $namesSite = isset($match[3]) && $match[3] !== '';
 
             yield [
                 'field' => $field,
                 'elementType' => $elementType,
                 'lookup' => 'id',
                 'target' => (string)$match[2],
-                'siteId' => $siteId,
+                'siteId' => $namesSite ? (int)$match[3] : $this->_siteId($linkAttrs, $document),
+                'followsSite' => !$namesSite && $this->_followsSite($linkAttrs),
                 'usage' => $usage,
             ];
         }
@@ -248,12 +270,15 @@ final class SemanticReferences extends Component
                 continue;
             }
 
+            $namesSite = ($match['site'] ?? '') !== '';
+
             yield [
                 'field' => $field,
                 'elementType' => $elementType,
                 'lookup' => is_numeric($match['ref']) ? 'id' : 'ref',
                 'target' => (string)$match['ref'],
-                'siteId' => $this->_refSiteId($match['site'] ?? null, $document),
+                'siteId' => $namesSite ? $this->_refSiteId($match['site']) : $this->_siteId($linkAttrs, $document),
+                'followsSite' => !$namesSite && $this->_followsSite($linkAttrs),
                 'usage' => $usage,
             ];
         }
@@ -273,6 +298,7 @@ final class SemanticReferences extends Component
             'lookup' => 'uid',
             'target' => $uid,
             'siteId' => $this->_siteId($attrs, $document),
+            'followsSite' => $this->_followsSite($attrs),
             'usage' => $usage,
         ];
     }
@@ -283,12 +309,14 @@ final class SemanticReferences extends Component
             ?? (int)Craft::$app->getSites()->getCurrentSite()->id;
     }
 
-    private function _refSiteId(?string $siteReference, VizyDocument $document): int
+    /** Whether a reference resolves in whichever site the owner is in, rather than a fixed one. */
+    private function _followsSite(array $attrs): bool
     {
-        if ($siteReference === null || $siteReference === '') {
-            return $this->_siteId([], $document);
-        }
+        return Link::resolveSiteId($attrs) === null;
+    }
 
+    private function _refSiteId(string $siteReference): int
+    {
         if (is_numeric($siteReference)) {
             return (int)$siteReference;
         }

@@ -57,7 +57,9 @@ use yii\base\InvalidConfigException;
 
 use GraphQL\Type\Definition\Type;
 use Mcp\Exception\ToolCallException;
+use LogicException;
 use Throwable;
+use WeakMap;
 
 class VizyField extends Field implements PreviewableFieldInterface, McpOutputField, InputSchemaField
 {
@@ -133,6 +135,12 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
      * are judged as promoted draft content too.
      */
     private static int $_promotedRowDepth = 0;
+
+    /**
+     * The source site for each Block projection validated within a copy of a
+     * field in another site, so its Hosted Vizy fields get the same source.
+     */
+    private static ?WeakMap $_blockSourceSiteIds = null;
 
     public string|array|null $availableVolumes = '*';
     public string|array|null $availableTransforms = '*';
@@ -507,6 +515,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
             Vizy::$plugin->getSemanticReferences()->assertAuthorized(
                 $value,
                 Vizy::$plugin->getContentBaselines()->document($element, $this),
+                $this->_referenceSourceSiteId($element),
             );
             $serialized = Vizy::$plugin->getDocuments()->serializeForPersistence($value);
             // After-save acknowledgements and upload finalization must observe
@@ -1029,8 +1038,11 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
         ];
     }
 
-    public function validateBlocks(ElementInterface $element, ?CanonicalVizyDocument $trustedBaseline = null): void
-    {
+    public function validateBlocks(
+        ElementInterface $element,
+        ?CanonicalVizyDocument $trustedBaseline = null,
+        ?int $sourceSiteId = null,
+    ): void {
         $scenario = $element->getScenario();
         $value = $element->getFieldValue($this->handle);
 
@@ -1040,7 +1052,9 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
         $baseline = $trustedBaseline ?? Vizy::$plugin->getContentBaselines()->document($element, $this);
 
-        foreach (Vizy::$plugin->getSemanticReferences()->violations($value, $baseline) as $violation) {
+        $sourceSiteId ??= $this->_referenceSourceSiteId($element);
+
+        foreach (Vizy::$plugin->getSemanticReferences()->violations($value, $baseline, $sourceSiteId) as $violation) {
             $element->addError($this->handle, $violation);
         }
 
@@ -1142,7 +1156,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
             \verbb\vizy\document\VizyBlock $block,
             bool $ancestorEnabled = true,
             array $ancestorTypeUids = [],
-        ) use ($element, $scenario, $baselineTypes, $baselineBlocks): void {
+        ) use ($element, $scenario, $baselineTypes, $baselineBlocks, $sourceSiteId): void {
             $enabled = $ancestorEnabled && $block->isEnabled();
             $type = $block->blockType();
             $layout = $type?->getFieldLayout();
@@ -1164,6 +1178,12 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
             if ($layout && (!$policyOnly || $this->_layoutHostsVizy($layout))) {
                 $blockElement = clone $block->document()->blockElement($block);
+
+                if ($sourceSiteId !== null) {
+                    self::$_blockSourceSiteIds ??= new WeakMap();
+                    self::$_blockSourceSiteIds[$blockElement] = $sourceSiteId;
+                }
+
                 $blockElement->setScenario($scenario);
                 $baselineBlock = ($baselineTypes[$block->uid()] ?? null) === $typeUid
                     ? ($baselineBlocks[$block->uid()] ?? null)
@@ -1541,13 +1561,42 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
             $siteElement->detachBehavior('draft');
             $siteElement->firstSave = true;
             $siteElement->setScenario(Element::SCENARIO_ESSENTIALS);
-            $this->validateBlocks($siteElement);
+            $this->validateBlocks($siteElement, sourceSiteId: (int)$element->siteId);
             $siteName = $siteElement->getSite()->getName();
 
             foreach ($siteElement->getErrors() as $attribute => $messages) {
                 foreach ($messages as $message) {
                     $element->addError($attribute, "{$siteName}: {$message}");
                 }
+            }
+        }
+    }
+
+    /**
+     * The site whose save Craft is copying to this element's site, if any.
+     * Links that follow the owner's site were chosen there. Craft never
+     * propagates a Block projection, so a Block takes its source from the
+     * validation that made it, or else from its owner chain.
+     */
+    private function _referenceSourceSiteId(ElementInterface $element): ?int
+    {
+        while (true) {
+            if (isset(self::$_blockSourceSiteIds[$element])) {
+                return self::$_blockSourceSiteIds[$element];
+            }
+
+            if ($element->propagating && $element->propagatingFrom) {
+                return (int)$element->propagatingFrom->siteId;
+            }
+
+            if (!$element instanceof Block) {
+                return null;
+            }
+
+            try {
+                $element = $element->getOwner();
+            } catch (LogicException) {
+                return null;
             }
         }
     }
