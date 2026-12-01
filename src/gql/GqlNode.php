@@ -102,6 +102,7 @@ final class GqlNode
             if (!is_array($child)) {
                 continue;
             }
+
             $children[] = self::fromRaw($this->_document, $child, "{$this->_path}.content.{$index}");
         }
 
@@ -119,8 +120,10 @@ final class GqlNode
         $out = [];
 
         foreach ($marks as $mark) {
+            // Current-site links resolve in the content's own site, as they do
+            // when the document renders, not the site of the GraphQL request.
             if (is_array($mark)) {
-                $out[] = GqlMark::fromRaw($mark);
+                $out[] = GqlMark::fromRaw($mark, $this->_document->siteId());
             }
         }
 
@@ -158,6 +161,7 @@ final class GqlNode
         if (!is_string($uid) || $uid === '') {
             return null;
         }
+
         $number = 0;
         $seen = [];
         $found = null;
@@ -176,6 +180,7 @@ final class GqlNode
 
                         if ($referenceUid === $uid) {
                             $found = $number;
+
                             return;
                         }
                     }
@@ -187,6 +192,7 @@ final class GqlNode
             }
         };
         $walk($this->_document->toArray()['content'] ?? [], 'content');
+
         return $found;
     }
 
@@ -197,16 +203,19 @@ final class GqlNode
         if (!is_string($uid) || $uid === '') {
             return null;
         }
+
         $found = null;
         $walk = function(array $nodes, string $prefix) use (&$walk, &$found, $uid): void {
             foreach ($nodes as $index => $node) {
                 if ($found !== null || !is_array($node)) {
                     continue;
                 }
+
                 $path = "{$prefix}.{$index}";
 
                 if (($node['type'] ?? null) === 'footnoteItem' && ($node['attrs']['footnoteUid'] ?? null) === $uid) {
                     $found = self::fromRaw($this->_document, $node, $path);
+
                     return;
                 }
 
@@ -216,6 +225,7 @@ final class GqlNode
             }
         };
         $walk($this->_document->toArray()['content'] ?? [], 'content');
+
         return $found;
     }
 

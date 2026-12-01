@@ -177,7 +177,7 @@ Each node type registered with Vizy, including [custom nodes](docs:developers/cu
 
 **Type:** `AssetInterface`
 
-The image's asset. Returns `null` when the asset doesn't exist or the schema can't query its volume.
+The image's asset, in the site of the entry the content belongs to. Returns `null` when the asset doesn't exist, the schema can't query its volume, or the schema belongs to a user (an OAuth client or personal access token) who can't view the asset.
 
 ```graphql
 ... on VizyImage {
@@ -406,7 +406,7 @@ Each mark type gets an object type named `Vizy` followed by its type in Pascal c
 
 **Type:** `ElementInterface`
 
-The linked entry, asset or category. Returns `null` for other link types, and when the element is unavailable or the schema can't query it.
+The linked entry, asset or category. A link set to the current site resolves in the site of the entry the content belongs to, so each site's content links to that site's copy, and a link to a fixed site always uses that site. Returns `null` for other link types, when the element is unavailable or the schema can't query it, and when the schema belongs to a user (an OAuth client or personal access token) who can't view the element.
 :::
 
 ::: reference

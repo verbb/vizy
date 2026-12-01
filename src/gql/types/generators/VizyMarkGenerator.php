@@ -50,29 +50,13 @@ class VizyMarkGenerator implements GeneratorInterface
                 'name' => 'element',
                 'type' => ElementInterface::getType(),
                 'description' => 'Resolved Entry/Asset/Category for attrs.targetUid when present.',
-                'resolve' => static function(GqlMark $mark, array $args, $context): mixed {
-                    $siteId = null;
-
-                    if (is_array($context) && isset($context['siteId'])) {
-                        $siteId = (int)$context['siteId'];
-                    }
-
-                    return $mark->linkElement($siteId);
-                },
+                'resolve' => static fn(GqlMark $mark): mixed => $mark->linkElement(),
             ];
             $fields['url'] = [
                 'name' => 'url',
                 'type' => Type::string(),
                 'description' => 'Resolved URL convenience (element URL, or value for url/email/tel/sms).',
-                'resolve' => static function(GqlMark $mark, array $args, $context): ?string {
-                    $siteId = null;
-
-                    if (is_array($context) && isset($context['siteId'])) {
-                        $siteId = (int)$context['siteId'];
-                    }
-
-                    return $mark->linkUrl($siteId);
-                },
+                'resolve' => static fn(GqlMark $mark): ?string => $mark->linkUrl(),
             ];
         }
 

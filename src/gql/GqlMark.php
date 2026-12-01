@@ -18,9 +18,9 @@ final class GqlMark
     // Static Methods
     // =========================================================================
 
-    public static function fromRaw(array $mark): self
+    public static function fromRaw(array $mark, ?int $siteId = null): self
     {
-        return new self($mark);
+        return new self($mark, $siteId);
     }
 
 
@@ -28,6 +28,7 @@ final class GqlMark
     // =========================================================================
 
     private array $_mark;
+    private ?int $_siteId;
 
 
     // Public Methods
@@ -61,6 +62,8 @@ final class GqlMark
 
     public function linkElement(?int $siteId = null): ?ElementInterface
     {
+        $siteId ??= $this->_siteId;
+
         if ($this->type() !== 'link') {
             return null;
         }
@@ -89,6 +92,8 @@ final class GqlMark
 
     public function linkUrl(?int $siteId = null): ?string
     {
+        $siteId ??= $this->_siteId;
+
         if ($this->type() !== 'link') {
             return null;
         }
@@ -103,11 +108,13 @@ final class GqlMark
             if ($element === null) {
                 return null;
             }
+
             $url = $element->getUrl();
 
             if (!is_string($url) || $url === '') {
                 return null;
             }
+
             $suffix = $attrs['suffix'] ?? null;
             $candidate = is_string($suffix) && $suffix !== '' ? $url . $suffix : $url;
 
@@ -122,8 +129,9 @@ final class GqlMark
     // Private Methods
     // =========================================================================
 
-    private function __construct(array $mark)
+    private function __construct(array $mark, ?int $siteId)
     {
         $this->_mark = $mark;
+        $this->_siteId = $siteId;
     }
 }

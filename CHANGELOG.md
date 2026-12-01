@@ -12,6 +12,7 @@
 - Fixed text such as `:smile:` or `Size:m:Blue` in Plain Text fields inside blocks being turned into emoji when saved. Block field values now store this text with its colons escaped, as Craft does.
 - Fixed Date fields with Show Time Zone inside blocks losing their time zone when saved, including when saved over MCP. These values are now stored in the block’s field values as a date and time zone, as Craft stores them.
 - Fixed a low-severity information disclosure vulnerability.
+- Fixed GraphQL `url` and `element` values for links in multi-site content pointing to the linked element on the request’s site instead of the entry’s own site, or returning `null` when it wasn’t live there. Vizy fields on users and addresses, which are stored on the primary site, now resolve links there, as Twig does.
 
 ## 4.1.1 - 2026-11-30
 
