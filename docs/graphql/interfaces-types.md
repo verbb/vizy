@@ -343,6 +343,8 @@ Each Block Type has its own object type, which adds the custom fields from the B
 
 Custom fields return the same GraphQL types they do on an entry, so a relation field accepts the usual arguments and a nested Vizy field returns another document.
 
+A custom field whose handle is also one of the fields above, such as `text` or `type`, can return the wrong value under that name. Query it with an underscore in front instead, such as `_text`, which takes the field's usual arguments. Vizy logs a warning for each of these fields, and new fields can't be given these handles, so change the field's handle in the Block Type's field layout when you can.
+
 ```graphql
 blocks {
   ... on Callout_a1b2c3d4_VizyBlock {

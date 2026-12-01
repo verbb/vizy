@@ -146,6 +146,32 @@ final class GqlHelpers
     }
 
 
+    // Constants
+    // =========================================================================
+
+    /**
+     * GraphQL fields every generated Block type gets from `VizyBlockInterface`. A Block
+     * Type field with one of these handles collides with it, so it's also exposed as
+     * `_<handle>`, and new fields can't use these handles.
+     */
+    public const BLOCK_FIELD_NAMES = [
+        'type',
+        'attrs',
+        'marks',
+        'children',
+        'text',
+        'html',
+        'raw',
+        'isUnknown',
+        'uid',
+        'blockTypeUid',
+        'blockTypeHandle',
+        'enabled',
+        'resolved',
+        'rawFieldValues',
+    ];
+
+
     // Private Methods
     // =========================================================================
 

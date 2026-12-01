@@ -42,12 +42,12 @@ This example intentionally produces an outline rather than anchor links because 
 
 ## Display Callout Text
 
-Create a Block Type with the handle `callout`, add a Plain Text field with the handle `text`, and allow that type in your Vizy field. Add two callouts at the root of an entry’s content and save it. Put this in the entry template:
+Create a Block Type with the handle `callout`, add a Plain Text field with the handle `message`, and allow that type in your Vizy field. Add two callouts at the root of an entry’s content and save it. Put this in the entry template:
 
 ```twig
 <ul class="callouts">
     {% for block in entry.vizyField.query().where({ type: 'vizyBlock', handle: 'callout' }).all() %}
-        <li>{{ block.text }}</li>
+        <li>{{ block.message }}</li>
     {% endfor %}
 </ul>
 ```

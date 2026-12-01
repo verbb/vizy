@@ -62,6 +62,12 @@ class VizyBlockType extends ObjectType
             }
         }
 
+        // `_<handle>` returns a Block Type field whose handle collides with a Vizy
+        // field name. Fields with their own resolver get one from the generator.
+        if ($block !== null && str_starts_with($fieldName, '_') && $block->hasField(substr($fieldName, 1))) {
+            return $block->fieldValue(substr($fieldName, 1));
+        }
+
         // Craft fields on the Block Type — same path as Twig `$block->plainText`.
         if ($block !== null && $block->hasField($fieldName)) {
             return $block->fieldValue($fieldName);

@@ -4,6 +4,7 @@
 
 ### Added
 - Added support for Craft’s MCP server on Craft 5.12.1 or later. AI clients can read a Vizy field’s text, links and block field values, and save changes to it with Craft’s `elements_update` tool. See [MCP](https://verbb.io/craft-plugins/vizy/docs/v4/integrations/mcp).
+- Added `_<handle>` GraphQL fields for Block Type fields whose handle is also a Vizy field name, such as `text` or `type`, which could return the wrong value. These fields log a deprecation warning, and new Block Type fields, including those saved through `BlockTypes::saveBlockType()`, can no longer use these handles.
 
 ### Fixed
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))

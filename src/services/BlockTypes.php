@@ -3,6 +3,7 @@ namespace verbb\vizy\services;
 
 use verbb\vizy\db\Table;
 use verbb\vizy\elements\Block;
+use verbb\vizy\gql\GqlHelpers;
 use verbb\vizy\models\BlockType;
 use verbb\vizy\records\BlockType as BlockTypeRecord;
 
@@ -64,6 +65,7 @@ final class BlockTypes extends Component
     private array $byHandle = [];
     private array $diagnostics = [];
     private bool $externalPreflightComplete = false;
+    private ?string $duplicatingFromUid = null;
 
 
     // Public Methods
@@ -90,6 +92,7 @@ final class BlockTypes extends Component
             if (!is_string($uid) || !is_array($config)) {
                 continue;
             }
+
             $model = BlockType::fromConfig($uid, ProjectConfigHelper::unpackAssociativeArrays($config));
 
             if (isset($records[$uid])) {
@@ -99,16 +102,19 @@ final class BlockTypes extends Component
                     $model->getFieldLayout()->id = (int)$records[$uid]->fieldLayoutId;
                 }
             }
+
             $this->all[] = $model;
 
             if ($model->id) {
                 $this->byId[$model->id] = $model;
             }
+
             $this->byUid[$uid] = $model;
             $this->byHandle[strtolower($model->handle)] = $model;
         }
 
         usort($this->all, static fn(BlockType $a, BlockType $b) => [$a->name, $a->uid] <=> [$b->name, $b->uid]);
+
         return $this->all;
     }
 
@@ -117,7 +123,9 @@ final class BlockTypes extends Component
         if (!$id) {
             return null;
         }
+
         $this->getAllBlockTypes();
+
         return $this->byId[$id] ?? null;
     }
 
@@ -131,6 +139,7 @@ final class BlockTypes extends Component
             $this->getAllBlockTypes();
             $this->byUid[$uid] ??= null;
         }
+
         return $this->byUid[$uid];
     }
 
@@ -139,12 +148,14 @@ final class BlockTypes extends Component
         if (!$handle) {
             return null;
         }
+
         $key = strtolower($handle);
 
         if (!array_key_exists($key, $this->byHandle)) {
             $this->getAllBlockTypes();
             $this->byHandle[$key] ??= null;
         }
+
         return $this->byHandle[$key];
     }
 
@@ -156,8 +167,12 @@ final class BlockTypes extends Component
         foreach ($this->getAllBlockTypes() as $existing) {
             $candidate[$existing->uid] = $existing;
         }
+
         $candidate[$blockType->uid] = $blockType;
-        return $this->_validateSchema($candidate, $this->_indexByUid($this->getAllBlockTypes()), $blockType) && $valid;
+        $valid = $this->_validateSchema($candidate, $this->_indexByUid($this->getAllBlockTypes()), $blockType) && $valid;
+
+        // After the schema check, which revalidates the model and clears its errors.
+        return $this->_validateFieldHandles($blockType) && $valid;
     }
 
     public function saveBlockType(BlockType $blockType): bool
@@ -167,6 +182,7 @@ final class BlockTypes extends Component
         if ($blockType->handle === '') {
             $blockType->handle = StringHelper::toHandle($blockType->name);
         }
+
         $layout = $blockType->getFieldLayout();
 
         if (!$layout) {
@@ -174,6 +190,7 @@ final class BlockTypes extends Component
             $layout->setTabs([]);
             $blockType->setFieldLayout($layout);
         }
+
         $layout->type = Block::class;
         $layout->uid ??= StringHelper::UUID();
 
@@ -188,6 +205,7 @@ final class BlockTypes extends Component
         $this->_resetCache();
         $saved = $this->getBlockTypeByUid($blockType->uid);
         $blockType->id = $saved?->id;
+
         return true;
     }
 
@@ -209,9 +227,20 @@ final class BlockTypes extends Component
         ]);
         $duplicate->setFieldLayout($layout);
 
-        if (!$this->saveBlockType($duplicate)) {
+        // The copy keeps the source's fields, including any with a handle that is
+        // refused for new fields.
+        $this->duplicatingFromUid = $source->uid;
+
+        try {
+            $saved = $this->saveBlockType($duplicate);
+        } finally {
+            $this->duplicatingFromUid = null;
+        }
+
+        if (!$saved) {
             throw new RuntimeException('Unable to duplicate Vizy Block Type: ' . Json::encode($duplicate->getErrors()));
         }
+
         return $this->getBlockTypeByUid($duplicateUid) ?? $duplicate;
     }
 
@@ -221,11 +250,13 @@ final class BlockTypes extends Component
 
         if ($usages !== []) {
             $blockType->addError('uid', 'Block Type is referenced by project schema and cannot be deleted.');
+
             return false;
         }
 
         Craft::$app->getProjectConfig()->remove(self::PROJECT_CONFIG_PATH . '.' . $blockType->uid);
         $this->_resetCache();
+
         return true;
     }
 
@@ -237,12 +268,14 @@ final class BlockTypes extends Component
         if (!is_string($uid) || !is_array($event->newValue)) {
             return;
         }
+
         $model = BlockType::fromConfig($uid, ProjectConfigHelper::unpackAssociativeArrays($event->newValue));
         $layout = $model->getFieldLayout();
 
         if (!$layout) {
             throw new RuntimeException("Block Type {$uid} has no FieldLayout.");
         }
+
         $layout->type = Block::class;
 
         $transaction = Craft::$app->getDb()->beginTransaction();
@@ -251,6 +284,7 @@ final class BlockTypes extends Component
             if (!Craft::$app->getFields()->saveLayout($layout)) {
                 throw new RuntimeException("Unable to synchronize FieldLayout for Block Type {$uid}.");
             }
+
             $record = BlockTypeRecord::findOne(['uid' => $uid]) ?? new BlockTypeRecord(['uid' => $uid]);
             $record->fieldLayoutId = $layout->id;
             $record->name = $model->name;
@@ -261,8 +295,10 @@ final class BlockTypes extends Component
             $transaction->commit();
         } catch (\Throwable $exception) {
             $transaction->rollBack();
+
             throw $exception;
         }
+
         $this->_resetCache();
     }
 
@@ -274,6 +310,7 @@ final class BlockTypes extends Component
         if (!is_string($uid)) {
             return;
         }
+
         $record = BlockTypeRecord::findOne(['uid' => $uid]);
 
         if ($record) {
@@ -284,6 +321,7 @@ final class BlockTypes extends Component
                 Craft::$app->getFields()->deleteLayout($layout, true);
             }
         }
+
         $this->_resetCache();
     }
 
@@ -306,6 +344,7 @@ final class BlockTypes extends Component
             if (!is_string($uid) || !is_array($packedConfig)) {
                 continue;
             }
+
             $config = ProjectConfigHelper::unpackAssociativeArrays($packedConfig);
 
             if (($config['fieldLayout']['uid'] ?? null) !== $layout->uid) {
@@ -321,6 +360,7 @@ final class BlockTypes extends Component
                 ProjectConfigHelper::packAssociativeArrays($config),
             );
             $this->_resetCache();
+
             return;
         }
     }
@@ -329,6 +369,7 @@ final class BlockTypes extends Component
     {
         $this->diagnostics = [];
         $this->_validateSchema($this->_indexByUid($this->getAllBlockTypes()), $this->_indexByUid($this->getAllBlockTypes()));
+
         return $this->diagnostics;
     }
 
@@ -351,6 +392,7 @@ final class BlockTypes extends Component
                 }
             }
         }
+
         return $usages;
     }
 
@@ -364,6 +406,7 @@ final class BlockTypes extends Component
                 if (isset($config['uid']) && $config['uid'] !== $uid) {
                     throw new RuntimeException("Incoming Block Type map key {$uid} does not match payload UID {$config['uid']}.");
                 }
+
                 $models[$uid] = BlockType::fromConfig($uid, ProjectConfigHelper::unpackAssociativeArrays($config));
             }
         }
@@ -376,6 +419,7 @@ final class BlockTypes extends Component
                     $errors[$uid] = $model->getErrors();
                 }
             }
+
             throw new RuntimeException(
                 'Incoming Vizy Block Type schema contains duplicate identities, handles, or invalid layouts: '
                 . Json::encode($errors)
@@ -413,6 +457,7 @@ final class BlockTypes extends Component
             if (!$type->validate()) {
                 $valid = false;
             }
+
             $baselineType = $baseline[$uid] ?? null;
 
             foreach ($type->getFieldLayout()?->getCustomFieldElements() ?? [] as $placement) {
@@ -466,15 +511,56 @@ final class BlockTypes extends Component
                     );
                     $valid = false;
                 }
+
                 $schemaUids[$ownedUid] = "{$attribute} owned by Block Type {$uid}";
             }
+
             $handle = strtolower($type->handle);
 
             if (isset($handles[$handle]) && $handles[$handle] !== $uid) {
                 $type->addError('handle', 'Block Type handles must be globally unique.');
                 $valid = false;
             }
+
             $handles[$handle] = $uid;
+        }
+
+        return $valid;
+    }
+
+    /**
+     * Refuses Block Type fields whose handle is also a Vizy GraphQL field name, such as
+     * `text`, but only when they're new to the layout. Fields the stored Block Type (or the
+     * one being duplicated) already has with that handle are kept, so existing Block Types
+     * still save. Project config changes and schema imports don't come through here.
+     */
+    private function _validateFieldHandles(BlockType $blockType): bool
+    {
+        $baselineUid = $this->duplicatingFromUid ?? $blockType->uid;
+        $config = $baselineUid ? Craft::$app->getProjectConfig()->get(self::PROJECT_CONFIG_PATH . '.' . $baselineUid) : null;
+        $existing = [];
+
+        // Read the stored layout from the project config, since the cached model may
+        // be the one being edited.
+        if (is_array($config)) {
+            $stored = BlockType::fromConfig($baselineUid, ProjectConfigHelper::unpackAssociativeArrays($config));
+
+            foreach ($stored->getFieldLayout()?->getCustomFieldElements() ?? [] as $placement) {
+                $existing[$placement->getFieldUid() . ':' . $placement->attribute()] = true;
+            }
+        }
+
+        $valid = true;
+
+        foreach ($blockType->getFieldLayout()?->getCustomFieldElements() ?? [] as $placement) {
+            $handle = $placement->attribute();
+
+            if (!in_array($handle, GqlHelpers::BLOCK_FIELD_NAMES, true) || isset($existing[$placement->getFieldUid() . ':' . $handle])) {
+                continue;
+            }
+
+            $blockType->addError('fieldLayout', Craft::t('vizy', '“{handle}” can’t be used as a Block Type field handle, because Vizy’s GraphQL fields use it.', ['handle' => $handle]));
+            $valid = false;
         }
 
         return $valid;
@@ -487,6 +573,7 @@ final class BlockTypes extends Component
         foreach ($types as $type) {
             $indexed[(string)$type->uid] = $type;
         }
+
         return $indexed;
     }
 
@@ -520,6 +607,7 @@ final class BlockTypes extends Component
         while ($this->getBlockTypeByHandle($candidate)) {
             $candidate = $handle . $suffix++;
         }
+
         return $candidate;
     }
 
@@ -552,6 +640,7 @@ final class BlockTypes extends Component
         if (!is_array($incoming)) {
             $incoming = [];
         }
+
         $this->preflightExternalSchema($incoming);
         $this->externalPreflightComplete = true;
     }
@@ -573,6 +662,7 @@ final class BlockTypes extends Component
                 $uids[] = [$element->uid, 'placement'];
             }
         }
+
         return array_values(array_filter($uids, static fn(array $item) => is_string($item[0]) && $item[0] !== ''));
     }
 }
