@@ -56,6 +56,7 @@
 - Fixed Matrix entries duplicated or pasted inside a block losing the values of fields the author can’t see or edit, which Craft’s own Duplicate keeps.
 - Fixed files uploaded into an Assets field in a block staying in the uploader’s temporary uploads, and not showing on the front end, when another user applied the draft they were uploaded in.
 - Fixed applying a draft failing with “Matrix content for block … could not be resolved” after it was published, when the live entry had changed since the draft was made and a block had a Matrix field. Craft’s after-apply steps now run and the published entry’s uploads are finalised.
+- Fixed a Vizy 4 Editor Config file in `config/vizy/` with an unknown icon or an unavailable extension loading with its icons, insertion settings and extensions reset and no warning. Only the invalid icon or extension is now left out, and a warning names the file and the problem.
 
 ## 4.1.1 - 2026-11-30
 

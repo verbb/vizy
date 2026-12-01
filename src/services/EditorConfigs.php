@@ -84,22 +84,73 @@ final class EditorConfigs extends Component
                 continue;
             }
 
+            $normalized = null;
+            $exception = null;
+            $isVizy4File = isset($file['config']['toolbar']) || isset($file['config']['capabilities']);
+
+            // A file has no saved baseline, so it acts as its own. An icon or extension it names
+            // that doesn't resolve here is dropped with a diagnostic, as a stored Project Config
+            // value is, rather than costing the file its other settings.
+            $capabilities = is_array($file['config']['capabilities'] ?? null) ? $file['config']['capabilities'] : [];
+            $baseline = [
+                'capabilities' => ['extensions' => is_array($capabilities['extensions'] ?? null) ? $capabilities['extensions'] : []],
+                'icons' => is_array($file['config']['icons'] ?? null) ? $file['config']['icons'] : [],
+            ];
+
             try {
-                $normalized = $this->_normalize($id, $file['config'], null);
+                $normalized = $this->_normalize($id, $file['config'], $baseline);
             } catch (Throwable $exception) {
+                // Icons are cosmetic, so a Vizy 4 file whose icons can't be read at all still
+                // loads without them.
+                if ($isVizy4File && isset($file['config']['icons'])) {
+                    $withoutIcons = $file['config'];
+                    unset($withoutIcons['icons']);
+
+                    try {
+                        $normalized = $this->_normalize($id, $withoutIcons, $baseline);
+
+                        Craft::warning("Vizy Editor Config file `{$file['filename']}` is loaded without its icons: {$exception->getMessage()}", __METHOD__);
+                    } catch (Throwable) {
+                        $normalized = null;
+                    }
+                }
+            }
+
+            if ($normalized === null) {
                 // Vizy 3 files used buttons/formatting. Convert in-memory so upgrades keep
                 // working without rewriting every project’s config/vizy/*.json on day one.
+                // The converter keeps only a Vizy 4 file's content settings, so a Vizy 4 file
+                // that still fails above and is converted loses its other settings, which is
+                // logged. One whose content settings are invalid fails both and isn't loaded.
                 try {
                     $authorable = (new \verbb\vizy\legacy\ManualEditorConfigMigrator())
                         ->toAuthorablePayload($file['config'], "file:{$id}");
                     $normalized = $this->_normalize($id, $authorable, null);
                 } catch (Throwable $conversionException) {
                     Craft::warning(
-                        "Vizy Editor Config file `{$file['filename']}` could not be loaded: {$exception->getMessage()} (V3 convert: {$conversionException->getMessage()})",
+                        "Vizy Editor Config file `{$file['filename']}` could not be loaded: {$exception?->getMessage()} (V3 convert: {$conversionException->getMessage()})",
                         __METHOD__,
                     );
 
                     continue;
+                }
+
+                if ($isVizy4File) {
+                    Craft::warning(
+                        "Vizy Editor Config file `{$file['filename']}` is loaded with only its content settings, because of an invalid value: {$exception?->getMessage()}",
+                        __METHOD__,
+                    );
+                }
+            }
+
+            // Project Config reports these in the editor's diagnostics only. A file is edited
+            // by hand, so the log is where its author looks.
+            foreach ($normalized['diagnostics'] as $diagnostic) {
+                if ($diagnostic['code'] === 'missingExtension') {
+                    Craft::warning(
+                        "Vizy Editor Config file `{$file['filename']}` names {$diagnostic['kind']} “{$diagnostic['name']}”, which isn’t available, so it is left out.",
+                        __METHOD__,
+                    );
                 }
             }
 

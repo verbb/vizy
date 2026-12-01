@@ -90,7 +90,7 @@ Create `config/vizy/minimal.json`:
     },
     "icons": {
         "bold": "star-solid",
-        "dropdown:formatting": "custom-formatting"
+        "dropdown:formatting": "heading-solid"
     }
 }
 ```
@@ -115,4 +115,4 @@ Toolbar and dropdown IDs use the Editor Config vocabulary (`heading2`, `bulletLi
 
 Icon values come from Vizy’s icon catalogue, including SVG files under the configured [`iconsPath`](docs:get-started/configuration#iconspath). Use the visual Editor Config screen to search that catalogue and preview the result. Inline SVG markup and arbitrary filesystem paths are not accepted in an Editor Config.
 
-After changing a file config, reload an entry using it and verify the effective toolbar, menus, capabilities, and insertion controls.
+After changing a file config, reload an entry using it and verify the effective toolbar, menus, capabilities, and insertion controls. If a file has an invalid value, Vizy logs a warning naming the file and the problem. An icon that isn’t in the catalogue, or an extension that isn’t available, is left out and the rest of the file still applies. A file with an unknown node or mark, or another invalid content setting, isn’t loaded, and fields using it show it as missing in their settings.
