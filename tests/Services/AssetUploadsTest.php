@@ -1191,3 +1191,51 @@ it('looks up the Assets in a document a fixed number of times, however many imag
         ->and(Vizy::$plugin->getAssetUploads()->resultForOwner($owner, $context['field']))->toMatchArray(['status' => 'complete', 'batchId' => null])
         ->and((int)\verbb\vizy\records\AssetUploadBatch::find()->count())->toBe($batches);
 });
+
+it('does not let an admin’s edit of a draft vouch for another user’s temporary upload in it', function() {
+    $context = assetUploadTestContext('AdminEdit');
+    $volume = AssetSpikeFixture::volume();
+    $uploader = draftUploadActor($volume);
+    $claimant = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $upload = draftUploadTempAsset('admin-edit.txt', $uploader);
+    $originalFolderId = $upload->folderId;
+
+    // A user puts someone else's upload into their own draft, which flags nothing.
+    $draft = draftUploadSaveDraft('control panel', $context, $context['owner'], $claimant, (int)$upload->id);
+
+    // An admin, who can view every upload, then fixes something else in that draft.
+    $edited = $draft->getFieldValue($context['field']->handle)->toArray();
+    $edited['content'][] = ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Edited by an admin']]];
+    draftUploadAs('control panel', $admin, static function() use ($draft, $context, $edited) {
+        $draft->setFieldValue($context['field']->handle, (new DocumentParser())->parse($edited, $draft, $context['field']));
+        expect(Craft::$app->getElements()->saveElement($draft, false, false))->toBeTrue(json_encode($draft->getErrors()));
+    });
+    $draft = \craft\elements\Entry::find()->id($draft->id)->drafts()->siteId($draft->siteId)->status(null)->one();
+
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+    $reloaded = Craft::$app->getAssets()->getAssetById($upload->id);
+
+    expect($result['status'])->toBe('failed')
+        ->and(implode(' ', $result['errors']))->toContain('cannot access this temporary Asset')
+        ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeTrue()
+        ->and($reloaded->folderId)->toBe($originalFolderId);
+});
+
+it('finalizes an admin author’s own temporary upload when a non-admin applies the draft', function() {
+    $context = assetUploadTestContext('AdminAuthor');
+    $publisher = draftUploadActor(AssetSpikeFixture::volume());
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $upload = draftUploadTempAsset('admin-author.txt', $admin);
+
+    expect(Craft::$app->getElements()->canView($upload, $publisher))->toBeFalse();
+
+    $draft = draftUploadSaveDraft('control panel', $context, $context['owner'], $admin, (int)$upload->id);
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+    $reloaded = Craft::$app->getAssets()->getAssetById($upload->id);
+
+    expect($result['status'])->toBe('complete', implode("\n", $result['errors']))
+        ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeFalse()
+        ->and($reloaded->folderPath)->toBe($context['owner']->id . '/');
+});

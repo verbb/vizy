@@ -280,8 +280,9 @@ final class AssetUploads extends Component
 
             if ($owner->getIsDraft()) {
                 // Check temporary upload ownership now, as the user saving the uploads into
-                // the draft. Whoever later publishes it then only needs destination permission.
-                $this->_markAuthorVerified($batch, $this->_viewableTemporaryAssetIds($work));
+                // the draft, and mark only their own uploads. Whoever later publishes the draft
+                // then only needs destination permission for those.
+                $this->_markAuthorVerified($batch, $this->_ownTemporaryAssetIds($work));
             }
 
             $batch->save(false);
@@ -596,10 +597,11 @@ final class AssetUploads extends Component
     }
 
     /**
-     * The temporary uploads in the work that the current user can access. Only a user can
-     * vouch for an upload, so console and queue saves never mark any.
+     * The temporary uploads in the work that the user saving the draft uploaded themselves.
+     * Only an upload's own uploader vouches for it, so a user who can merely view it, such as
+     * an admin editing the draft, marks nothing, and nor does a save with no user.
      */
-    private function _viewableTemporaryAssetIds(array $work): array
+    private function _ownTemporaryAssetIds(array $work): array
     {
         $actor = Craft::$app->getUser()->getIdentity();
 
@@ -619,7 +621,7 @@ final class AssetUploads extends Component
             if (
                 $asset
                 && Craft::$app->getAssets()->createTempAssetQuery()->id($asset->id)->exists()
-                && Craft::$app->getElements()->canView($asset, $actor)
+                && (int)$asset->uploaderId === (int)$actor->id
             ) {
                 $assetIds[] = (int)$asset->id;
             }
