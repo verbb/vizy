@@ -34,19 +34,41 @@ function anchorLookupScannedRows(): int
 }
 
 it('indexes element UIDs once, on install and when updating', function() {
-    expect(anchorLookupUidIndexes())->toHaveCount(1);
+    $ours = Craft::$app->getDb()->getSchema()->getRawTableName(m261202_110200_element_uid_index::INDEX);
+    expect(anchorLookupUidIndexes())->toBe([$ours]);
 
     $migration = new m261202_110200_element_uid_index();
 
     expect($migration->safeUp())->toBeTrue()
         ->and($migration->safeUp())->toBeTrue()
-        ->and(anchorLookupUidIndexes())->toHaveCount(1);
+        ->and(anchorLookupUidIndexes())->toBe([$ours]);
 
     // A site updating from 4.1 has no index yet.
     try {
         expect($migration->safeDown())->toBeTrue()
             ->and(anchorLookupUidIndexes())->toBe([]);
     } finally {
+        expect($migration->safeUp())->toBeTrue()
+            ->and(anchorLookupUidIndexes())->toBe([$ours]);
+    }
+});
+
+it('leaves a UID index it didn’t create in place', function() {
+    $migration = new m261202_110200_element_uid_index();
+    $other = '{{%idx_other_elements_uid}}';
+
+    try {
+        expect($migration->safeDown())->toBeTrue();
+        $migration->createIndex($other, Table::ELEMENTS, ['uid'], false);
+        $otherName = Craft::$app->getDb()->getSchema()->getRawTableName($other);
+
+        // Updating skips it because a UID index exists, and rolling back keeps it.
+        expect($migration->safeUp())->toBeTrue()
+            ->and(anchorLookupUidIndexes())->toBe([$otherName])
+            ->and($migration->safeDown())->toBeTrue()
+            ->and(anchorLookupUidIndexes())->toBe([$otherName]);
+    } finally {
+        $migration->dropIndexIfExists(Table::ELEMENTS, ['uid'], false);
         expect($migration->safeUp())->toBeTrue()
             ->and(anchorLookupUidIndexes())->toHaveCount(1);
     }

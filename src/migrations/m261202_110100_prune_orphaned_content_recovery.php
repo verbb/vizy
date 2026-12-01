@@ -12,10 +12,11 @@ final class m261202_110100_prune_orphaned_content_recovery extends Migration
     // =========================================================================
 
     /**
-     * Drafts Craft deleted after applying them left their automatic save records behind.
-     * Restoring a record needs its owner, and a hard-deleted element can't come back, so
-     * only those owner-save rows go. Operation checkpoints, including deletion records,
-     * and the records of trashed owners are kept.
+     * Remove automatic save records whose owner no longer exists: drafts Craft deleted after
+     * applying them, drafts an author discarded, and owners deleted permanently, including
+     * trashed ones garbage collection removed. Restoring a record needs its owner, and a
+     * hard-deleted element can't come back. Operation checkpoints, including deletion
+     * records, and the records of trashed owners are kept.
      */
     public function safeUp(): bool
     {
@@ -25,8 +26,9 @@ final class m261202_110100_prune_orphaned_content_recovery extends Migration
 
         $afterId = 0;
 
-        // Read and delete by primary key in small batches, so a large backlog never holds
-        // many rows in memory or locks more than one batch of recovery rows at a time.
+        // Read and delete by primary key in batches, so a large backlog never holds many rows
+        // in memory. Craft runs the update in one transaction, so the deletes commit with it.
+        // Nothing else writes these rows, so their locks don't hold up other queries.
         do {
             $ids = (new Query())->select('r.id')
                 ->from(['r' => Table::CONTENT_RECOVERY])

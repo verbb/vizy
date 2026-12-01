@@ -8,9 +8,9 @@ Recovery is a console operation for the developer or administrator maintaining t
 
 Vizy captures records before owner content changes, ownership repair, deletion, and schema conversion. A record contains the original field document across its recorded sites and copies of its nested Craft entry storage. That includes Matrix values, relations, ownership, row order, and enabled states. The nested content is copied into the record, so it does not depend on those live rows remaining unchanged.
 
-Records remain available after owner deletion. Before restoring a field, its owner, field placement, sites, and required schema must exist. If the owner has been deleted, restore it through Craft first.
+Records remain available while an owner is in the trash. Before restoring a field, its owner, field placement, sites, and required schema must exist. If the owner has been deleted, restore it through Craft first.
 
-Drafts that Craft deletes after applying them, whose content is now in the entry, and revisions it removes beyond `maxRevisions` don’t keep records, because they can’t be restored. Drafts you discard keep theirs.
+When an owner is permanently deleted, including a draft you discard, its deletion record is kept, and `vizy/recovery/prune` removes its automatic save records, because they can no longer be restored. Drafts that Craft deletes after applying them, whose content is now in the entry, and revisions it removes beyond `maxRevisions` keep no records.
 
 These records cover Vizy documents and Craft’s nested entry storage. Third-party fields that keep values in separate tables or external services require their own recovery support. A record cannot recover content that was already missing when it was captured.
 

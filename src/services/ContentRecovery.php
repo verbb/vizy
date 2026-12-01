@@ -38,7 +38,7 @@ final class ContentRecovery extends Component
     // =========================================================================
 
     private bool $_restoring = false;
-    private array $_applyingDraftIds = [];
+    private ?WeakMap $_applyingDrafts = null;
     private ?WeakMap $_capturedSaves = null;
 
 
@@ -494,16 +494,24 @@ final class ContentRecovery extends Component
         return $deleted;
     }
 
+    /**
+     * Craft passes the same draft object to these events and to the delete that follows.
+     * Keyed by that object, a failed apply, which fires no after event, can't affect a
+     * later delete of the same draft loaded again.
+     */
     public function handleBeforeApplyDraft(DraftEvent $event): void
     {
-        if ($event->draft?->id) {
-            $this->_applyingDraftIds[$event->draft->id] = true;
+        if ($event->draft) {
+            $this->_applyingDrafts ??= new WeakMap();
+            $this->_applyingDrafts[$event->draft] = true;
         }
     }
 
     public function handleAfterApplyDraft(DraftEvent $event): void
     {
-        unset($this->_applyingDraftIds[$event->draft?->id]);
+        if ($event->draft && $this->_applyingDrafts !== null) {
+            unset($this->_applyingDrafts[$event->draft]);
+        }
     }
 
     /**
@@ -522,7 +530,7 @@ final class ContentRecovery extends Component
             return true;
         }
 
-        return $owner->getIsDraft() && isset($this->_applyingDraftIds[$owner->id]);
+        return $owner->getIsDraft() && isset($this->_applyingDrafts[$owner]);
     }
 
     /** Once Craft's cleanup has deleted the owner, its automatic save records can't be restored. */

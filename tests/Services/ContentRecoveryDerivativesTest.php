@@ -7,12 +7,14 @@ use craft\elements\Entry;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\queue\jobs\PruneRevisions;
+use craft\services\Drafts;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use verbb\vizy\console\controllers\RecoveryController;
 use verbb\vizy\db\Table as VizyTable;
 use verbb\vizy\migrations\m261202_110100_prune_orphaned_content_recovery;
 use verbb\vizy\Vizy;
+use yii\base\Event;
 use yii\console\ExitCode;
 
 /** Recovery reasons for one owner, oldest first. */
@@ -67,6 +69,29 @@ it('keeps no recovery records for a draft Craft deletes after applying it', func
     'draft' => [false],
     'provisional draft' => [true],
 ]);
+
+it('keeps the deletion record of a draft discarded after applying it failed', function() {
+    $entry = VizyFixtureFactory::entry('Failed apply ' . StringHelper::randomString(6), VizyFixtureFactory::paragraphDocument('Canonical'));
+    $draft = Craft::$app->getDrafts()->createDraft($entry, AssetSpikeFixture::ensureAdminUser()->id);
+    recoveryDerivativeSave($draft, 'Unapplied draft');
+
+    // Craft fires no after event when applying fails, as in a queue worker or script.
+    $refuse = static function(): void {
+        throw new RuntimeException('Refused by the test.');
+    };
+    Event::on(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $refuse);
+
+    try {
+        expect(fn() => Craft::$app->getDrafts()->applyDraft($draft))->toThrow(RuntimeException::class, 'Refused by the test.');
+    } finally {
+        Event::off(Drafts::class, Drafts::EVENT_BEFORE_APPLY_DRAFT, $refuse);
+    }
+
+    // Later in the same process, the author's discard keeps the draft's content.
+    $discarded = Entry::find()->id($draft->id)->drafts()->status(null)->one();
+    expect(Craft::$app->getElements()->deleteElement($discarded, true))->toBeTrue()
+        ->and(recoveryDerivativeReasons($draft->id))->toBe(['owner-save', 'owner-deletion']);
+});
 
 it('keeps no recovery records for revisions Craft prunes', function() {
     $entry = VizyFixtureFactory::entry('Pruned revisions ' . StringHelper::randomString(6), VizyFixtureFactory::paragraphDocument('Revision 0'));
