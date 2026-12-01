@@ -262,7 +262,14 @@ namespace {
         $destination = new craft\ckeditor\Field(['purifyHtml' => $purifyHtml]);
         $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($vizyDocument);
         $destinationValue = $call('_outboundValue', $vizyDocument, $fixture['owner'], $destination, 'ckeditor');
-        $assessment = $call('_outboundAssessment', $vizyDocument->toArray(), 'ckeditor', $portableHtml, $destinationValue);
+        $assessment = $call(
+            '_outboundAssessment',
+            $vizyDocument->toArray(),
+            'ckeditor',
+            $portableHtml,
+            $destinationValue,
+            verbb\vizy\base\RenderContext::fromDocument($vizyDocument),
+        );
 
         return [
             'codes' => array_column($assessment['diagnostics'], 'code'),
@@ -760,6 +767,28 @@ namespace {
             ]]],
         ]],
     ]);
+
+    it('notes element links only when the destination keeps them as URLs', function() {
+        $target = VizyFixtureFactory::entry('Linked entry ' . StringHelper::randomString(6));
+        $document = outboundHtmlDocument([
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Entry', 'marks' => [['type' => 'link', 'attrs' => [
+                'type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current',
+            ]]]]]],
+        ]);
+
+        // With clean URLs the destination stores a reference tag, which follows later URL changes.
+        $clean = withCleanSiteUrls(static fn(): array => outboundHtmlReview($document));
+
+        // A URL with a query string, such as `index.php?p=…`, stays a plain URL.
+        $query = outboundHtmlReview($document);
+
+        expect($clean['value'])->toContain('{entry:' . $target->id . '@')
+            ->and($clean['notices'])->toBe([])
+            ->and($query['value'])->not->toContain('{entry:')
+            ->and($query['value'])->toContain('?p=')
+            ->and($query['notices'])->toBe(['element-links-fixed'])
+            ->and($query['codes'])->toBe([]);
+    });
 
     it('has no element link notice for URL links', function() {
         $content = [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Site', 'marks' => [['type' => 'link', 'attrs' => ['type' => 'url', 'value' => 'https://example.com']]]]]]];

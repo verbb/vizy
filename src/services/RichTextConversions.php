@@ -9,6 +9,7 @@ use verbb\vizy\fields\VizyField;
 use verbb\vizy\helpers\FieldPlacements;
 use verbb\vizy\importers\HtmlImportDiagnostic;
 use verbb\vizy\importers\HtmlImportOptions;
+use verbb\vizy\marks\Link;
 
 use Craft;
 use craft\base\Component;
@@ -316,7 +317,13 @@ final class RichTextConversions extends Component
                 // Plain Text only shows this HTML as the original, so it needn't generate image transforms.
                 $portableHtml = Vizy::$plugin->getRenderer()->renderPortableDocument($document, $target['id'] !== self::TARGET_PLAIN_TEXT);
                 $destinationValue = $this->_outboundValue($document, $owner, $targetField, $target['id'], $portableHtml);
-                $assessment = $this->_outboundAssessment($document->toArray(), $target['id'], $portableHtml, $destinationValue);
+                $assessment = $this->_outboundAssessment(
+                    $document->toArray(),
+                    $target['id'],
+                    $portableHtml,
+                    $destinationValue,
+                    RenderContext::fromDocument($document),
+                );
                 $site = Craft::$app->getSites()->getSiteById((int)$context['siteId']);
                 $sample['lossless'] = $assessment['diagnostics'] === [];
                 $sample['diagnostics'] = $assessment['diagnostics'];
@@ -974,7 +981,13 @@ final class RichTextConversions extends Component
                 ? null
                 : Vizy::$plugin->getRenderer()->renderPortableDocument($document);
             $replacement = $this->_outboundValue($document, $owner, $targetField, $plan['targetId'], $portableHtml);
-            $assessment = $this->_outboundAssessment($document->toArray(), $plan['targetId'], $portableHtml, $replacement);
+            $assessment = $this->_outboundAssessment(
+                $document->toArray(),
+                $plan['targetId'],
+                $portableHtml,
+                $replacement,
+                RenderContext::fromDocument($document),
+            );
 
             if ($plan['strict'] && $assessment['diagnostics'] !== []) {
                 throw new RuntimeException('The Vizy value now contains content that was not accepted by the reviewed lossless plan.');
@@ -1486,16 +1499,19 @@ final class RichTextConversions extends Component
      * Lists what the destination can't keep. For CKEditor and Redactor, pass the portable HTML
      * and the value the destination will store, so content its HTML Purifier or cleanup
      * settings remove is reported too. Notices describe how kept content changes, such as
-     * element links becoming fixed URLs, and don't make the value lossy.
+     * element links becoming fixed URLs, and don't make the value lossy. The render context
+     * resolves element links the way the portable render does.
      */
     private function _outboundAssessment(
         array $document,
         string $targetId,
         ?string $portableHtml = null,
         ?string $destinationValue = null,
+        ?RenderContext $ctx = null,
     ): array {
         $diagnostics = [];
         $notices = [];
+        $elementLinks = [];
         $blockTypes = [];
         $extensions = Vizy::$plugin->getExtensions();
         $nonTextNodes = ['horizontalRule', 'iframe', 'image', 'mediaEmbed'];
@@ -1525,6 +1541,7 @@ final class RichTextConversions extends Component
             &$walk,
             &$diagnostics,
             &$notices,
+            &$elementLinks,
             &$blockTypes,
             $extensions,
             $targetId,
@@ -1574,13 +1591,13 @@ final class RichTextConversions extends Component
                             'message' => 'One or more marks cannot be represented in portable HTML.',
                         ];
                     } elseif ($mark['type'] === 'link' && $this->_isElementLink($mark['attrs'] ?? null)) {
-                        $notices['element-links-fixed'] = $this->_elementLinksNotice();
+                        $elementLinks[] = $mark['attrs'];
                     }
                 }
 
                 // A linked image carries its link as a node attribute rather than a mark.
                 if ($targetId !== self::TARGET_PLAIN_TEXT && $type === 'image' && $this->_isElementLink($node['attrs']['link'] ?? null)) {
-                    $notices['element-links-fixed'] = $this->_elementLinksNotice();
+                    $elementLinks[] = $node['attrs']['link'];
                 }
 
                 if ($targetId === self::TARGET_PLAIN_TEXT) {
@@ -1612,6 +1629,13 @@ final class RichTextConversions extends Component
             }
         };
         $walk($document['content'] ?? []);
+
+        if ($elementLinks !== [] && $this->_elementLinksStayUrls($elementLinks, $destinationValue, $ctx)) {
+            $notices['element-links-fixed'] = [
+                'code' => 'element-links-fixed',
+                'message' => 'Some links to entries, assets and categories will be copied as their current URLs, because the destination field does not store them as references. They will not follow later changes to those URLs.',
+            ];
+        }
 
         if (
             $targetId !== self::TARGET_PLAIN_TEXT
@@ -1660,12 +1684,37 @@ final class RichTextConversions extends Component
             && preg_match('/(?:#|%23|\{)(?:entry|asset|category):\d+/', $value) === 1;
     }
 
-    private function _elementLinksNotice(): array
+    /**
+     * Whether any element link keeps a plain URL in the destination value. html-field turns URLs
+     * it matches to this install's elements and files into reference tags such as
+     * `{entry:12@1:url||URL}`, which follow later URL changes. It leaves others as URLs, such as
+     * those with a query string. Without a destination value, every element link counts.
+     */
+    private function _elementLinksStayUrls(array $links, ?string $destinationValue, ?RenderContext $ctx): bool
     {
-        return [
-            'code' => 'element-links-fixed',
-            'message' => 'Links to entries, assets and categories will be copied as their current URLs, and will not follow later changes to those URLs.',
-        ];
+        if ($destinationValue === null) {
+            return true;
+        }
+
+        $plainUrls = [];
+
+        foreach ($this->_htmlOutline($destinationValue) as [$name, $value]) {
+            $href = $name !== '#text' ? ($value['href'] ?? null) : null;
+
+            if (is_string($href) && !str_starts_with($href, '{')) {
+                $plainUrls[rawurldecode($href)] = true;
+            }
+        }
+
+        foreach ($links as $attrs) {
+            $href = Link::resolveHref($attrs, $ctx?->siteId, $ctx);
+
+            if ($href !== null && isset($plainUrls[rawurldecode($href)])) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private function _outboundValue(

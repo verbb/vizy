@@ -263,7 +263,7 @@
 
                         {% if analysis.content.noticeCounts['element-links-fixed'] ?? 0 %}
                             <pk-alert class="vizy-migration-notice" variant="info" size="sm">
-                                {{ 'Links to entries, assets and categories will be copied as their current URLs. They won’t update if those URLs change later.' | t('vizy') }}
+                                {{ 'Some links to entries, assets or categories will be copied as their current URLs, because the destination field doesn’t store them as references. They won’t update if those URLs change later.' | t('vizy') }}
                             </pk-alert>
                         {% endif %}
 
