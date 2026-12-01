@@ -304,3 +304,143 @@ it('leaves Craft’s bulk duplicate alone for other owners', function() {
 
     expect((string)$message)->not->toContain('pasted into Vizy Blocks');
 });
+
+/**
+ * A Block whose Matrix row text only admins can edit, saved by an admin, and an author who can edit the
+ * entry. Craft renders the text to the author as a disabled input, so the form never posts it.
+ */
+function duplicateLockedFixture(): array
+{
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $f = new MatrixSupportFixture();
+    $condition = User::createCondition();
+    $rule = new craft\elements\conditions\users\AdminConditionRule();
+    $rule->value = true;
+    $condition->setConditionRules([$rule]);
+    $f->rowType->getFieldLayout()->getCustomFieldElements()[0]->setEditCondition($condition);
+    expect(Craft::$app->getEntries()->saveEntryType($f->rowType))->toBeTrue();
+
+    $f->owner->authorId = $admin->id;
+    $target = $f->save([$f->block('duplicate-target', $f->payload(['Locked 7']))]);
+    $section = Craft::$app->getEntries()->getSectionById($target->sectionId);
+    $author = new User([
+        'username' => 'duplicate' . strtolower(StringHelper::randomString(6)),
+        'email' => strtolower(StringHelper::randomString(8)) . '@example.test',
+        'active' => true,
+        'pending' => false,
+    ]);
+    expect(Craft::$app->getElements()->saveElement($author))->toBeTrue();
+    Craft::$app->getUserPermissions()->reset();
+    Craft::$app->getUserPermissions()->saveUserPermissions($author->id, [
+        'accessCp',
+        'editSite:' . Craft::$app->getSites()->getPrimarySite()->uid,
+        "viewEntries:$section->uid",
+        "viewPeerEntries:$section->uid",
+        "createEntries:$section->uid",
+        "saveEntries:$section->uid",
+        "savePeerEntries:$section->uid",
+    ]);
+
+    return [
+        'f' => $f,
+        'target' => $target,
+        'anchor' => Vizy::$plugin->getAnchors()->getAnchor($target, $f->field, 'duplicate-target'),
+        'source' => $f->rows('duplicate-target', $target)[0],
+        'author' => $author,
+    ];
+}
+
+/** The new row's UID, and the source reference posted with it, from Duplicate's rendered row. */
+function duplicateRenderedRow(array $result): array
+{
+    expect(preg_match('/^\s*<div\b[^>]*\bdata-uid="([0-9a-f-]{36})"/', $result['blockHtml'], $row))->toBe(1);
+    $found = preg_match('/name="[^"]*\[entries\]\[uid:' . $row[1] . '\]\[vizyDuplicate\]" value="([^"]+)"/', $result['blockHtml'], $match);
+
+    return [$row[1], $found ? html_entity_decode($match[1], ENT_QUOTES) : null];
+}
+
+/** Save the target with the source row and its copy posted as the CP posts them. */
+function duplicateSave(array $fixture, string $copyUid, array $copy): Entry
+{
+    $f = $fixture['f'];
+    $entry = $f->reload($fixture['target']);
+    $document = $entry->getFieldValue($f->field->handle)->toArray();
+    $document['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($entry, $f->field);
+    $document['content'][0]['attrs']['fieldSlots'][$f->placementUid] = [
+        'entries' => [
+            'uid:' . $fixture['source']->uid => ['type' => $f->rowType->handle, 'enabled' => '1'],
+            'uid:' . $copyUid => ['type' => $f->rowType->handle, 'enabled' => '1', 'fresh' => '1', ...$copy],
+        ],
+        'sortOrder' => [$fixture['source']->uid, $copyUid],
+    ];
+
+    WebControllerHarness::beginWebRequest(['fields' => [$f->field->handle => Json::encode($document)]], ensureAdmin: false);
+
+    try {
+        $entry->setFieldValuesFromRequest('fields');
+        expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue(json_encode($entry->getErrors()));
+    } finally {
+        WebControllerHarness::endWebRequest();
+    }
+
+    return $f->reload($fixture['target']);
+}
+
+function duplicateTexts(array $fixture, Entry $owner): array
+{
+    return array_map(fn(Entry $row) => $row->getFieldValue($fixture['f']->text->handle), $fixture['f']->rows('duplicate-target', $owner));
+}
+
+it('keeps the values an author can’t edit on a duplicated Matrix row', function() {
+    $fixture = duplicateLockedFixture();
+    Craft::$app->getUser()->setIdentity($fixture['author']);
+
+    try {
+        [$copyUid, $reference] = duplicateRenderedRow(pasteRequest($fixture, $fixture['source']->id, 'duplicate-target', $fixture['anchor']));
+        $saved = duplicateSave($fixture, $copyUid, ['vizyDuplicate' => $reference]);
+    } finally {
+        AssetSpikeFixture::ensureAdminUser();
+    }
+
+    // Craft's own Duplicate copies the locked value too.
+    expect(duplicateTexts($fixture, $saved))->toBe(['Locked 7', 'Locked 7']);
+});
+
+it('applies the posted fields over the source row’s values', function() {
+    $fixture = duplicateLockedFixture();
+    $f = $fixture['f'];
+
+    [$copyUid, $reference] = duplicateRenderedRow(pasteRequest($fixture, $fixture['source']->id, 'duplicate-target', $fixture['anchor']));
+    $saved = duplicateSave($fixture, $copyUid, [
+        'vizyDuplicate' => $reference,
+        'fields' => [$f->text->handle => 'Edited copy'],
+    ]);
+
+    expect(duplicateTexts($fixture, $saved))->toBe(['Locked 7', 'Edited copy']);
+});
+
+it('ignores a source reference that wasn’t issued for the posted row and user', function() {
+    $fixture = duplicateLockedFixture();
+    Craft::$app->getUser()->setIdentity($fixture['author']);
+
+    try {
+        [, $reference] = duplicateRenderedRow(pasteRequest($fixture, $fixture['source']->id, 'duplicate-target', $fixture['anchor']));
+        AssetSpikeFixture::ensureAdminUser();
+        [$adminCopyUid, $adminReference] = duplicateRenderedRow(pasteRequest($fixture, $fixture['source']->id, 'duplicate-target', $fixture['anchor']));
+        [$alteredCopyUid, $alteredReference] = duplicateRenderedRow(pasteRequest($fixture, $fixture['source']->id, 'duplicate-target', $fixture['anchor']));
+        Craft::$app->getUser()->setIdentity($fixture['author']);
+
+        // Another row's reference, an admin's reference and an altered one copy nothing.
+        $saved = duplicateSave($fixture, StringHelper::UUID(), ['vizyDuplicate' => $reference]);
+        expect(duplicateTexts($fixture, $saved))->toBe(['Locked 7', null]);
+
+        $saved = duplicateSave($fixture, $adminCopyUid, ['vizyDuplicate' => $adminReference]);
+        expect(duplicateTexts($fixture, $saved))->toBe(['Locked 7', null]);
+
+        $altered = preg_replace('/"userId":\d+/', '"userId":' . $fixture['author']->id, (string)$alteredReference);
+        $saved = duplicateSave($fixture, $alteredCopyUid, ['vizyDuplicate' => $altered]);
+        expect(duplicateTexts($fixture, $saved))->toBe(['Locked 7', null]);
+    } finally {
+        AssetSpikeFixture::ensureAdminUser();
+    }
+});

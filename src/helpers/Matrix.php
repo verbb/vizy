@@ -9,15 +9,19 @@ use verbb\vizy\document\VizyDocument;
 use verbb\vizy\elements\MatrixAnchor;
 use verbb\vizy\fields\VizyField;
 
+use Craft;
+use craft\base\ElementContainerFieldInterface;
 use craft\base\ElementInterface;
 use craft\elements\db\EntryQuery;
 use craft\elements\Entry;
 use craft\elements\NestedElementManager;
+use craft\elements\User;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 
 use Closure;
 use RuntimeException;
+use UnitEnum;
 
 class Matrix
 {
@@ -56,12 +60,33 @@ class Matrix
         $content = self::sanitizeMatrixContent($field, $content, $owner);
 
         if (self::isCraft5MatrixContent($content)) {
-            return $fromRequest
-                ? $field->normalizeValueFromRequest(self::ensureSortOrder($content), $owner)
-                : $field->normalizeValue(self::ensureSortOrder($content), $owner);
+            if (!$fromRequest) {
+                return $field->normalizeValue(self::ensureSortOrder($content), $owner);
+            }
+
+            $value = $field->normalizeValueFromRequest(self::ensureSortOrder($content), $owner);
+            self::_copyDuplicateSources($field, $content, $value);
+
+            return $value;
         }
 
         return $field->normalizeValue($content, $owner);
+    }
+
+    /**
+     * A signed link from a row that Duplicate or Paste rendered to the row it was copied from. The
+     * copy isn't saved when it's rendered, so it's posted with the copy and read back when it's saved.
+     */
+    public static function duplicateReference(string $uid, Entry $source, \craft\fields\Matrix $field, ?User $user): string
+    {
+        return Craft::$app->getSecurity()->hashData(Json::encode([
+            'purpose' => self::DUPLICATE_PURPOSE,
+            'uid' => $uid,
+            'sourceId' => (int)$source->id,
+            'siteId' => (int)$source->siteId,
+            'fieldId' => (int)$field->id,
+            'userId' => $user?->id,
+        ]));
     }
 
     public static function sanitizeMatrixContent($field, $content, ?ElementInterface $owner = null)
@@ -432,4 +457,75 @@ class Matrix
 
         return $content;
     }
+
+    /**
+     * Craft's Duplicate saves the copy with every value of its source row, then applies the posted fields
+     * on top. Vizy renders the copy without saving it, and a posted new row only gets the fields the author
+     * can see and edit, so the copy starts from its source row here instead. The source must still pass
+     * the checks the render did, for the user saving it.
+     */
+    private static function _copyDuplicateSources(\craft\fields\Matrix $field, array $content, mixed $value): void
+    {
+        if (!$value instanceof EntryQuery || !($entries = $value->getCachedResult())) {
+            return;
+        }
+
+        $user = Craft::$app->getUser()->getIdentity();
+        $elements = Craft::$app->getElements();
+
+        foreach ($entries as $entry) {
+            $posted = $content['entries']['uid:' . $entry->uid] ?? $content['entries'][$entry->uid] ?? null;
+            $token = is_array($posted) ? ($posted[self::DUPLICATE_KEY] ?? null) : null;
+
+            if ($entry->id || !$user || !is_string($token)) {
+                continue;
+            }
+
+            $data = Craft::$app->getSecurity()->validateData($token);
+            $reference = is_string($data) ? Json::decodeIfJson($data) : null;
+
+            if (!is_array($reference) || ($reference['purpose'] ?? null) !== self::DUPLICATE_PURPOSE
+                || ($reference['uid'] ?? null) !== $entry->uid || (int)($reference['fieldId'] ?? 0) !== (int)$field->id
+                || (int)($reference['siteId'] ?? 0) !== (int)$entry->siteId || ($reference['userId'] ?? null) !== $user->id) {
+                continue;
+            }
+
+            $source = Entry::find()
+                ->id((int)$reference['sourceId'])
+                ->siteId($entry->siteId)
+                ->typeId($entry->typeId)
+                ->drafts(null)
+                ->status(null)
+                ->one();
+
+            if (!$source || !$elements->canView($source, $user)) {
+                continue;
+            }
+
+            $source->setOwner($entry->getOwner());
+            $source->fieldId = (int)$field->id;
+
+            if (!$elements->canDuplicateAsDraft($source, $user)) {
+                continue;
+            }
+
+            foreach ($entry->getFieldLayout()?->getCustomFields() ?? [] as $rowField) {
+                // Posted fields keep their posted values. Rows and Blocks nested in the source belong
+                // to it, and only Craft's own duplicate can copy them, so those fields are left as posted.
+                if ($entry->isFieldDirty($rowField->handle) || $rowField instanceof ElementContainerFieldInterface || $rowField instanceof VizyField) {
+                    continue;
+                }
+
+                $sourceValue = $source->getFieldValue($rowField->handle);
+                $entry->setFieldValue($rowField->handle, is_object($sourceValue) && !$sourceValue instanceof UnitEnum ? clone $sourceValue : $sourceValue);
+            }
+        }
+    }
+
+
+    // Constants
+    // =========================================================================
+
+    public const DUPLICATE_KEY = 'vizyDuplicate';
+    private const DUPLICATE_PURPOSE = 'vizy-matrix-duplicate';
 }

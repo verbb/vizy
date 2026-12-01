@@ -5,6 +5,7 @@ use verbb\vizy\Vizy;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\helpers\AnchorDocuments;
 use verbb\vizy\helpers\Fields;
+use verbb\vizy\helpers\Matrix as MatrixHelper;
 use verbb\vizy\models\BlockType;
 use verbb\vizy\services\FieldLayoutForms;
 
@@ -14,6 +15,7 @@ use craft\elements\Entry;
 use craft\fields\Matrix;
 use craft\helpers\Component as ComponentHelper;
 use craft\helpers\ElementHelper;
+use craft\helpers\Html;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
@@ -133,6 +135,7 @@ class FieldController extends Controller
         // is saved atomically with the outer Vizy owner later. Vizy's Paste uses
         // the same path, so the source can be a row from any Matrix field.
         $sourceId = $this->request->getBodyParam('duplicate');
+        $duplicateReference = null;
 
         if ($sourceId) {
             $source = Entry::find()
@@ -177,6 +180,7 @@ class FieldController extends Controller
             $entry->duplicateOf = $source;
             $entry->setCanonicalId(null);
             Craft::configure($entry, $attributes);
+            $duplicateReference = MatrixHelper::duplicateReference($attributes['uid'], $source, $field, $user);
 
             // Avoid a shared query/model instance allowing edits in the new row
             // to mutate the source's normalized field value before submission.
@@ -200,14 +204,26 @@ class FieldController extends Controller
         $view = $this->getView();
         $entries = [];
 
-        $html = $view->namespaceInputs(fn() => $view->renderTemplate('_components/fieldtypes/Matrix/block.twig', [
-            'name' => $field->handle,
-            'entryTypes' => $field->getEntryTypesForField($entries, $anchor),
-            'entry' => $entry,
-            'isFresh' => true,
-            'static' => false,
-            'staticEntries' => $staticEntries,
-        ]), $namespace);
+        $html = $view->namespaceInputs(function() use ($view, $field, $entries, $anchor, $entry, $staticEntries, $duplicateReference) {
+            $html = $view->renderTemplate('_components/fieldtypes/Matrix/block.twig', [
+                'name' => $field->handle,
+                'entryTypes' => $field->getEntryTypesForField($entries, $anchor),
+                'entry' => $entry,
+                'isFresh' => true,
+                'static' => false,
+                'staticEntries' => $staticEntries,
+            ]);
+
+            if ($duplicateReference === null) {
+                return $html;
+            }
+
+            // Craft's row template has no place for extra inputs, so the source reference goes just
+            // inside the row's element, where it's posted with the row's own inputs.
+            $input = Html::hiddenInput("{$field->handle}[entries][uid:{$entry->uid}][" . MatrixHelper::DUPLICATE_KEY . ']', $duplicateReference);
+
+            return preg_replace_callback('/^\s*<div\b[^>]*>/', static fn(array $match) => $match[0] . $input, $html, 1);
+        }, $namespace);
 
         return $this->asJson([
             'blockHtml' => $html,

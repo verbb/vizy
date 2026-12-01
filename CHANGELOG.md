@@ -51,6 +51,7 @@
 - Fixed Feed Me imports clearing Vizy fields when a feed value was empty or missing and Set Empty Values was off. Feeds that relied on this to clear Vizy fields now need Set Empty Values turned on.
 - Fixed a save on one site raising a false “This content changed elsewhere” conflict for an editor working on another site, when the Vizy field is translated for each site. Blocks with Matrix rows can still report a conflict from another site’s save.
 - Fixed queue jobs, imports and console commands that save an entry more than once failing with “is not available for this entry or user” or “is not enabled by Editor Config” for blocks or content an earlier save had kept.
+- Fixed Matrix entries duplicated or pasted inside a block losing the values of fields the author can’t see or edit, which Craft’s own Duplicate keeps.
 
 ## 4.1.1 - 2026-11-30
 
