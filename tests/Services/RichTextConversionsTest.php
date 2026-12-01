@@ -1,14 +1,18 @@
 <?php
 
 namespace craft\ckeditor {
+    use Craft;
     use craft\base\ElementInterface;
+    use craft\elements\Asset;
     use craft\fields\PlainText;
     use craft\helpers\HtmlPurifier;
+    use craft\helpers\StringHelper;
     use HTMLPurifier_Config;
 
     if (!class_exists(Field::class)) {
         // CKEditor isn't installed in the test app. Like craftcms/html-field 3.6, this stand-in
-        // stores HTML through HTML Purifier with html-field's default config.
+        // stores HTML through HTML Purifier with html-field's default config, then turns site
+        // and volume URLs into reference tags.
         class Field extends PlainText
         {
             public bool $purifyHtml = true;
@@ -24,23 +28,94 @@ namespace craft\ckeditor {
                     return null;
                 }
 
-                if (!$this->purifyHtml) {
-                    return $value;
+                if ($this->purifyHtml) {
+                    $config = HTMLPurifier_Config::createDefault();
+                    $config->autoFinalize = false;
+
+                    foreach ([
+                        'Attr.AllowedFrameTargets' => ['_blank'],
+                        'Attr.EnableID' => true,
+                        'HTML.SafeIframe' => true,
+                        'URI.SafeIframeRegexp' => '%^(https?:)?//(www\.youtube(-nocookie)?\.com/embed/|player\.vimeo\.com/video/)%',
+                    ] as $option => $setting) {
+                        $config->set($option, $setting);
+                    }
+
+                    $value = HtmlPurifier::process($value, $config);
                 }
 
-                $config = HTMLPurifier_Config::createDefault();
-                $config->autoFinalize = false;
+                return $this->_swapElementUrls($value);
+            }
 
-                foreach ([
-                    'Attr.AllowedFrameTargets' => ['_blank'],
-                    'Attr.EnableID' => true,
-                    'HTML.SafeIframe' => true,
-                    'URI.SafeIframeRegexp' => '%^(https?:)?//(www\.youtube(-nocookie)?\.com/embed/|player\.vimeo\.com/video/)%',
-                ] as $option => $setting) {
-                    $config->set($option, $setting);
+            /**
+             * html-field 3.6's `serializeValue()` swap, which runs whether or not Purify HTML is on.
+             * An `href` or `src` starting with a site or volume base URL, without a query string,
+             * becomes `{entry:12@1:url||URL}` or `{asset:5:url||URL}` when it matches an element.
+             */
+            private function _swapElementUrls(string $value): string
+            {
+                $baseUrls = [];
+                $siteIds = [];
+                $volumeIds = [];
+
+                foreach (Craft::$app->getSites()->getAllSites(false) as $site) {
+                    if ($site->hasUrls && ($baseUrl = $site->getBaseUrl())) {
+                        $baseUrls[] = StringHelper::ensureRight($baseUrl, '/');
+                        $siteIds[] = $site->id;
+                        $volumeIds[] = null;
+                    }
                 }
 
-                return HtmlPurifier::process($value, $config);
+                foreach (Craft::$app->getVolumes()->getAllVolumes() as $volume) {
+                    $fs = $volume->getFs();
+
+                    if ($fs->hasUrls && ($baseUrl = $fs->getRootUrl())) {
+                        $baseUrls[] = StringHelper::ensureRight($baseUrl, '/');
+                        $siteIds[] = null;
+                        $volumeIds[] = $volume->id;
+                    }
+                }
+
+                $lengths = array_map('strlen', $baseUrls);
+                array_multisort($lengths, SORT_DESC, SORT_NUMERIC, $baseUrls, $siteIds, $volumeIds);
+
+                return preg_replace_callback('/(href=|src=)([\'"])((?:\/|http).*?)\2/', function(array $matches) use ($baseUrls, $siteIds, $volumeIds): string {
+                    $url = $matches[3];
+
+                    foreach ($baseUrls as $key => $baseUrl) {
+                        if (!StringHelper::startsWith($url, $baseUrl)) {
+                            continue;
+                        }
+
+                        if (!empty(parse_url($url, PHP_URL_QUERY))) {
+                            break;
+                        }
+
+                        $uri = StringHelper::removeLeft(preg_replace('/\?.*/', '', $url), $baseUrl);
+
+                        if ($siteIds[$key] !== null) {
+                            if ($element = Craft::$app->getElements()->getElementByUri($uri, $siteIds[$key], true)) {
+                                $url = sprintf('{%s:%s@%s:url||%s}', $element::refHandle(), $element->id, $siteIds[$key], $url);
+                                break;
+                            }
+                        } else {
+                            $folderPath = dirname($uri);
+                            $assetId = Asset::find()
+                                ->volumeId($volumeIds[$key])
+                                ->filename(basename($uri))
+                                ->folderPath($folderPath !== '.' ? $folderPath : '')
+                                ->select(['elements.id'])
+                                ->scalar();
+
+                            if ($assetId) {
+                                $url = sprintf('{asset:%s:url||%s}', $assetId, $url);
+                                break;
+                            }
+                        }
+                    }
+
+                    return $matches[1] . $matches[2] . $url . $matches[2];
+                }, $value);
             }
         }
     }
@@ -172,6 +247,14 @@ namespace {
      */
     function outboundHtmlDiagnostics(array $document, bool $purifyHtml = true): array
     {
+        return outboundHtmlReview($document, $purifyHtml)['codes'];
+    }
+
+    /**
+     * Returns the diagnostic codes and the value the CKEditor stand-in would store.
+     */
+    function outboundHtmlReview(array $document, bool $purifyHtml = true): array
+    {
         $fixture = outboundVizyConversionFixture($document, false, false);
         $service = Vizy::$plugin->getRichTextConversions();
         $call = static fn(string $method, mixed ...$args): mixed => (new ReflectionMethod($service, $method))->invoke($service, ...$args);
@@ -181,7 +264,58 @@ namespace {
         $destinationValue = $call('_outboundValue', $vizyDocument, $fixture['owner'], $destination, 'ckeditor');
         $assessment = $call('_outboundAssessment', $vizyDocument->toArray(), 'ckeditor', $portableHtml, $destinationValue);
 
-        return array_column($assessment['diagnostics'], 'code');
+        return [
+            'codes' => array_column($assessment['diagnostics'], 'code'),
+            'notices' => array_column($assessment['notices'] ?? [], 'code'),
+            'value' => $destinationValue,
+        ];
+    }
+
+    /**
+     * Saves a real PNG asset in a new public volume, so Craft can build its URL and transforms.
+     */
+    function outboundTestAsset(): craft\elements\Asset
+    {
+        Tests\Support\Fixtures\AssetSpikeFixture::ensureAdminUser();
+        $suffix = StringHelper::randomString(8);
+        $root = sys_get_temp_dir() . '/vizy-outbound-images/' . $suffix;
+        FileHelper::createDirectory($root);
+        $fs = new craft\fs\Local([
+            'name' => 'Outbound photos ' . $suffix, 'handle' => 'outboundPhotos' . $suffix,
+            'path' => $root, 'hasUrls' => true, 'url' => 'https://example.test/outbound-' . $suffix . '/',
+        ]);
+        expect(Craft::$app->getFs()->saveFilesystem($fs))->toBeTrue();
+        $volume = new craft\models\Volume([
+            'name' => 'Outbound photos ' . $suffix, 'handle' => 'outboundPhotos' . $suffix,
+            'fsHandle' => $fs->handle,
+        ]);
+        expect(Craft::$app->getVolumes()->saveVolume($volume))->toBeTrue();
+        $temp = Craft::$app->getPath()->getTempPath() . '/' . $suffix . '.png';
+        file_put_contents($temp, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='));
+        $asset = new craft\elements\Asset([
+            'tempFilePath' => $temp, 'filename' => $suffix . '.png',
+            'newFolderId' => Craft::$app->getAssets()->getRootFolderByVolumeId($volume->id)->id,
+            'scenario' => craft\elements\Asset::SCENARIO_CREATE,
+        ]);
+        expect(Craft::$app->getElements()->saveElement($asset))->toBeTrue();
+
+        return $asset;
+    }
+
+    /**
+     * Runs a callback with clean site URLs, as most production sites have.
+     */
+    function withCleanSiteUrls(callable $callback): mixed
+    {
+        $general = Craft::$app->getConfig()->getGeneral();
+        $omitScriptName = $general->omitScriptNameInUrls;
+        $general->omitScriptNameInUrls = true;
+
+        try {
+            return $callback();
+        } finally {
+            $general->omitScriptNameInUrls = $omitScriptName;
+        }
     }
 
     it('builds a read-only CKEditor conversion plan from persisted field placements', function() {
@@ -511,6 +645,21 @@ namespace {
                 ['type' => 'tableRow', 'content' => [$cell('tableCell', 'A'), $cell('tableCell', 'B')]],
             ]],
         ])))->toBe([]);
+    });
+
+    it('keeps element links and asset images lossless when the destination turns their URLs into references', function() {
+        $target = VizyFixtureFactory::entry('Linked entry ' . StringHelper::randomString(6));
+        $asset = outboundTestAsset();
+        $review = withCleanSiteUrls(static fn(): array => outboundHtmlReview(outboundHtmlDocument([
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Entry', 'marks' => [['type' => 'link', 'attrs' => [
+                'type' => 'entry', 'targetUid' => $target->uid, 'siteMode' => 'current',
+            ]]]]]],
+            ['type' => 'image', 'attrs' => ['assetUid' => $asset->uid]],
+        ])));
+
+        expect($review['value'])->toContain('href="{entry:' . $target->id . '@' . $target->siteId . ':url||')
+            ->and($review['value'])->toContain('src="{asset:' . $asset->id . ':url||' . $asset->getUrl() . '}"')
+            ->and($review['codes'])->toBe([]);
     });
 
     it('reports Vizy content that the destination purifies away', function(array $content) {

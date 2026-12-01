@@ -1839,8 +1839,12 @@ final class RichTextConversions extends Component
             return true;
         }
 
-        // HTML Purifier percent-encodes some URL characters, such as non-ASCII text.
+        // HTML Purifier percent-encodes some URL characters, such as non-ASCII text. html-field
+        // also turns site and volume URLs into reference tags such as `{entry:12@1:url||URL}`,
+        // which keep the element and still render that URL, so compare the URL inside.
         if (in_array($name, ['href', 'src'], true)) {
+            $destination = preg_replace('/^\{[\w\\\\]+:\d+(?:@\d+)?(?::[^|}]*)?\|\|([^}]*)\}/', '$1', $destination) ?? $destination;
+
             return rawurldecode($source) === rawurldecode($destination);
         }
 
