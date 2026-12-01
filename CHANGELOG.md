@@ -40,6 +40,8 @@
 - Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” on multi-site installs, when a Vizy field linked to an entry in a section that isn’t enabled for every site. New `#entry:` links fixed to a site the entry isn’t in are now refused in the site being saved.
 - Fixed entries failing to save with “A new or changed Vizy link references an element that is unavailable for this field or user” after adding a line break, footnote or emoji inside a link to an element the author can’t select, such as a deleted entry.
 - Fixed copying or cutting and pasting text in a Vizy field losing links to entries, assets and categories, images, and the “Open in new window” setting on links. Pasted content now follows the field’s Editor Config, as pasted HTML does.
+- Fixed footnotes that start with a quote, list, heading or code block becoming uneditable and rendering invalid HTML once saved. Content already affected becomes editable again.
+- Fixed CKEditor and Redactor conversions and Feed Me imports turning lists into uneditable content when a list item started with a heading, code block, quote or nested list.
 
 ## 4.1.1 - 2026-11-30
 

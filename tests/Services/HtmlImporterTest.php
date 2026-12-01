@@ -49,6 +49,25 @@ it('converts supported HTML into a canonical document for the destination field'
         ->and($content[4]['content'][0]['content'][0]['type'])->toBe('tableHeader');
 });
 
+it('imports list items that start with a block as editable list items', function(string $item, string $blockType) {
+    $field = VizyFixtureFactory::vizyField();
+
+    $result = Vizy::$plugin->getHtmlImporter()->convert("<ul><li>One</li><li>{$item}</li><li>Three</li></ul>", $field);
+    $items = $result->document()->content()->nodes()[0]['content'];
+
+    expect($result->isLossless())->toBeTrue()
+        ->and(array_column($items[0]['content'], 'type'))->toBe(['paragraph'])
+        ->and($items[1]['content'][0])->toBe(['type' => 'paragraph'])
+        ->and($items[1]['content'][1]['type'])->toBe($blockType)
+        ->and(array_column($items[2]['content'], 'type'))->toBe(['paragraph'])
+        ->and((string)$result->document()->render())->not->toMatch('/<p>\s*<(h2|pre|blockquote|ul)/');
+})->with([
+    'a heading' => ['<h2>Two</h2><p>Body</p>', 'heading'],
+    'a code block' => ['<pre><code>Two</code></pre>', 'codeBlock'],
+    'a quote' => ['<blockquote><p>Two</p></blockquote>', 'blockquote'],
+    'a nested list' => ['<ul><li>Nested</li></ul>', 'bulletList'],
+]);
+
 it('round-trips the safe TextStyle family and reports unsupported inline CSS', function() {
     $field = VizyFixtureFactory::vizyField();
     $manifest = Vizy::$plugin->getEditorManifests()->build($field);

@@ -15,6 +15,14 @@ final class DocumentUpgrader
         'list_item' => 'listItem',
     ];
 
+    // Core block nodes. A list, task or footnote item keeps these as blocks,
+    // since the editor can't show a block inside a paragraph. Anything else
+    // that starts an item is wrapped in a paragraph, as before.
+    private const BLOCK_NODE_TYPES = [
+        'blockquote', 'bulletList', 'codeBlock', 'details', 'heading', 'horizontalRule', 'iframe', 'image',
+        'mediaEmbed', 'orderedList', 'paragraph', 'table', 'taskList',
+    ];
+
     // Public Methods
     // =========================================================================
 
@@ -93,14 +101,14 @@ final class DocumentUpgrader
                 if (!is_array($content) || $content === []) {
                     $node['content'] = [['type' => 'paragraph']];
                 } else {
+                    $content = $this->_unwrapBlockParagraphs($content);
                     $firstType = is_array($content[0] ?? null) ? ($content[0]['type'] ?? null) : null;
 
                     if ($firstType !== 'paragraph') {
-                        $node['content'] = [[
-                            'type' => 'paragraph',
-                            'content' => $content,
-                        ]];
+                        $content = $this->_wrapInlineRuns($content, $node['type'] !== 'footnoteItem');
                     }
+
+                    $node['content'] = $content;
                 }
             }
 
@@ -129,5 +137,74 @@ final class DocumentUpgrader
         }
 
         return $nodes;
+    }
+
+    /**
+     * Before 4.2 the heal above wrapped all of an item's children in one paragraph, blocks
+     * included, and that shape was saved. The editor can only show it as unsupported content,
+     * so it's unwrapped as it's read, and the next save stores the result. Only a paragraph
+     * with no attributes, as the old heal made it, is unwrapped.
+     */
+    private function _unwrapBlockParagraphs(array $content): array
+    {
+        $unwrapped = [];
+
+        foreach ($content as $child) {
+            $children = is_array($child) ? ($child['content'] ?? null) : null;
+
+            if (
+                is_array($children)
+                && ($child['type'] ?? null) === 'paragraph'
+                && ($child['attrs'] ?? []) === []
+                && array_filter($children, static fn(mixed $grandchild): bool => is_array($grandchild) && in_array($grandchild['type'] ?? null, self::BLOCK_NODE_TYPES, true)) !== []
+            ) {
+                array_push($unwrapped, ...$this->_wrapInlineRuns($children, false));
+
+                continue;
+            }
+
+            $unwrapped[] = $child;
+        }
+
+        return $unwrapped;
+    }
+
+    /**
+     * Wraps each run of inline content in a paragraph and keeps blocks as
+     * siblings, as Vizy3DocumentAdapter does. List and task items must start
+     * with a paragraph, so they get an empty one before a leading block.
+     * Footnote items take any blocks.
+     */
+    private function _wrapInlineRuns(array $content, bool $leadingParagraph): array
+    {
+        $shaped = [];
+        $inline = [];
+
+        foreach ($content as $child) {
+            $type = is_array($child) ? ($child['type'] ?? null) : null;
+
+            if (!in_array($type, self::BLOCK_NODE_TYPES, true)) {
+                $inline[] = $child;
+
+                continue;
+            }
+
+            if ($inline !== []) {
+                $shaped[] = ['type' => 'paragraph', 'content' => $inline];
+                $inline = [];
+            }
+
+            $shaped[] = $child;
+        }
+
+        if ($inline !== []) {
+            $shaped[] = ['type' => 'paragraph', 'content' => $inline];
+        }
+
+        if ($leadingParagraph && ($shaped[0]['type'] ?? null) !== 'paragraph') {
+            array_unshift($shaped, ['type' => 'paragraph']);
+        }
+
+        return $shaped;
     }
 }

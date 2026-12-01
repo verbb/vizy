@@ -178,6 +178,176 @@ it('repairs issue #231 list_item nodes and Vizy 3 listItem quirks on every read 
     expect($custom['content'][0]['type'])->toBe('list_item');
 });
 
+it('keeps a block that starts a list, task or footnote item as an editable block', function(string $itemType, array $blocks, array $expectedTypes) {
+    $footnoteUid = 'f0075e00-0000-4000-8000-000000000068';
+    $item = ['type' => $itemType, 'content' => $blocks];
+    $content = match ($itemType) {
+        'taskItem' => [['type' => 'taskList', 'content' => [[...$item, 'attrs' => ['checked' => false]]]]],
+        'footnoteItem' => [
+            ['type' => 'paragraph', 'content' => [
+                ['type' => 'text', 'text' => 'Claim'],
+                ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $footnoteUid]],
+            ]],
+            ['type' => 'footnoteList', 'content' => [[...$item, 'attrs' => ['footnoteUid' => $footnoteUid]]]],
+        ],
+        default => [['type' => 'bulletList', 'content' => [
+            ['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'One']]]]],
+            $item,
+        ]]],
+    };
+    $listIndex = $itemType === 'footnoteItem' ? 1 : 0;
+    $itemIndex = $itemType === 'listItem' ? 1 : 0;
+
+    $parsed = (new DocumentParser())->parse(canonicalDocument($content))->toArray();
+    $healed = $parsed['content'][$listIndex]['content'][$itemIndex];
+    $html = (string)(new DocumentParser())->parse($parsed)->render();
+
+    expect(array_column($healed['content'], 'type'))->toBe($expectedTypes)
+        ->and(json_encode($healed))->not->toMatch('/"type":"paragraph","content":\[\{"type":"(heading|codeBlock|blockquote|bulletList|image)"/')
+        ->and((new DocumentParser())->parse($parsed)->toArray())->toBe($parsed)
+        ->and($html)->not->toMatch('/<p>\s*<(h2|pre|blockquote|ul|figure)/');
+
+    // A leading empty paragraph is only added where the item's grammar needs one.
+    if ($expectedTypes[0] === 'paragraph' && !in_array($blocks[0]['type'] ?? null, ['paragraph', 'text'], true)) {
+        expect($healed['content'][0])->toBe(['type' => 'paragraph']);
+    }
+})->with([
+    'a heading in a list item' => ['listItem', [
+        ['type' => 'heading', 'attrs' => ['level' => 2], 'content' => [['type' => 'text', 'text' => 'Two']]],
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Body']]],
+    ], ['paragraph', 'heading', 'paragraph']],
+    'a code block in a list item' => ['listItem', [
+        ['type' => 'codeBlock', 'content' => [['type' => 'text', 'text' => 'Two']]],
+    ], ['paragraph', 'codeBlock']],
+    'a quote in a list item' => ['listItem', [
+        ['type' => 'blockquote', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Two']]]]],
+    ], ['paragraph', 'blockquote']],
+    'a nested list in a list item' => ['listItem', [
+        ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Nested']]]]]]],
+    ], ['paragraph', 'bulletList']],
+    'an image in a list item' => ['listItem', [
+        ['type' => 'image', 'attrs' => ['assetUid' => '22222222-2222-4222-8222-222222222222']],
+    ], ['paragraph', 'image']],
+    'an imported image after an empty paragraph in a list item' => ['listItem', [
+        ['type' => 'paragraph'],
+        ['type' => 'image', 'attrs' => ['assetUid' => '22222222-2222-4222-8222-222222222222']],
+    ], ['paragraph', 'image']],
+    'text then a heading in a list item' => ['listItem', [
+        ['type' => 'text', 'text' => 'Lead'],
+        ['type' => 'hardBreak'],
+        ['type' => 'heading', 'attrs' => ['level' => 2], 'content' => [['type' => 'text', 'text' => 'Two']]],
+    ], ['paragraph', 'heading']],
+    'a heading in a task item' => ['taskItem', [
+        ['type' => 'heading', 'attrs' => ['level' => 3], 'content' => [['type' => 'text', 'text' => 'Task']]],
+    ], ['paragraph', 'heading']],
+    'a quote in a footnote' => ['footnoteItem', [
+        ['type' => 'blockquote', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Quoted source text']]]]],
+    ], ['blockquote']],
+    'a list in a footnote' => ['footnoteItem', [
+        ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Source']]]]]]],
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'After']]],
+    ], ['bulletList', 'paragraph']],
+]);
+
+it('unlocks list, task and footnote items stored with blocks inside a paragraph', function(string $itemType, array $stored, array $expectedTypes) {
+    $footnoteUid = 'f0075e00-0000-4000-8000-000000000069';
+    $item = ['type' => $itemType, 'content' => [['type' => 'paragraph', 'content' => $stored]]];
+    $content = match ($itemType) {
+        'taskItem' => [['type' => 'taskList', 'content' => [[...$item, 'attrs' => ['checked' => false]]]]],
+        'footnoteItem' => [
+            ['type' => 'paragraph', 'content' => [
+                ['type' => 'text', 'text' => 'Claim'],
+                ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $footnoteUid]],
+            ]],
+            ['type' => 'footnoteList', 'content' => [[...$item, 'attrs' => ['footnoteUid' => $footnoteUid]]]],
+        ],
+        default => [['type' => 'bulletList', 'content' => [$item]]],
+    };
+    $listIndex = $itemType === 'footnoteItem' ? 1 : 0;
+
+    $parsed = (new DocumentParser())->parse(canonicalDocument($content))->toArray();
+    $healed = $parsed['content'][$listIndex]['content'][0];
+    $html = (string)(new DocumentParser())->parse($parsed)->render();
+
+    expect(array_column($healed['content'], 'type'))->toBe($expectedTypes)
+        ->and(json_encode($healed))->not->toMatch('/"type":"paragraph","content":\[[^\]]*\{"type":"(heading|blockquote|bulletList|image|paragraph)"/')
+        ->and((new DocumentParser())->parse($parsed)->toArray())->toBe($parsed)
+        ->and($html)->not->toMatch('/<p>\s*<(h2|blockquote|ul|figure|p)[\s>]/');
+})->with([
+    'a nested list in a list item' => ['listItem', [
+        ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Nested']]]]]]],
+    ], ['paragraph', 'bulletList']],
+    'a heading and paragraph in a list item' => ['listItem', [
+        ['type' => 'heading', 'attrs' => ['level' => 2], 'content' => [['type' => 'text', 'text' => 'Two']]],
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Body']]],
+    ], ['paragraph', 'heading', 'paragraph']],
+    'text and a nested list in a list item' => ['listItem', [
+        ['type' => 'text', 'text' => 'Lead'],
+        ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Nested']]]]]]],
+    ], ['paragraph', 'bulletList']],
+    'an image in a list item' => ['listItem', [
+        ['type' => 'image', 'attrs' => ['assetUid' => '22222222-2222-4222-8222-222222222222']],
+    ], ['paragraph', 'image']],
+    'a heading in a task item' => ['taskItem', [
+        ['type' => 'heading', 'attrs' => ['level' => 3], 'content' => [['type' => 'text', 'text' => 'Task']]],
+    ], ['paragraph', 'heading']],
+    'a paragraph in a footnote' => ['footnoteItem', [
+        ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Source']]],
+    ], ['paragraph']],
+    'a quote in a footnote' => ['footnoteItem', [
+        ['type' => 'blockquote', 'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Quoted']]]]],
+    ], ['blockquote']],
+]);
+
+it('leaves valid list, task and footnote items exactly as stored', function() {
+    $text = static fn(string $text, array $marks = []) => ['type' => 'text', 'text' => $text, ...($marks ? ['marks' => $marks] : [])];
+    $footnoteUid = 'f0075e00-0000-4000-8000-000000000070';
+    $document = canonicalDocument([
+        ['type' => 'bulletList', 'content' => [
+            ['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [$text('One '), ['type' => 'hardBreak'], $text('bold', [['type' => 'bold']])]]]],
+            ['type' => 'listItem', 'content' => [
+                ['type' => 'paragraph', 'content' => [$text('Two')]],
+                ['type' => 'bulletList', 'content' => [['type' => 'listItem', 'content' => [['type' => 'paragraph', 'content' => [$text('Nested')]]]]]],
+            ]],
+            ['type' => 'listItem', 'content' => [
+                ['type' => 'paragraph'],
+                ['type' => 'heading', 'attrs' => ['level' => 2], 'content' => [$text('Heading')]],
+            ]],
+        ]],
+        ['type' => 'paragraph', 'content' => [$text('Claim'), ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $footnoteUid]]]],
+        ['type' => 'footnoteList', 'content' => [[
+            'type' => 'footnoteItem',
+            'attrs' => ['footnoteUid' => $footnoteUid],
+            'content' => [
+                ['type' => 'paragraph', 'content' => [$text('Source')]],
+                ['type' => 'blockquote', 'content' => [['type' => 'paragraph', 'content' => [$text('Quoted')]]]],
+            ],
+        ]]],
+    ]);
+
+    $parsed = (new DocumentParser())->parse($document)->toArray();
+
+    expect(json_encode($parsed['content']))->toBe(json_encode($document['content']));
+});
+
+it('still wraps bare inline content and unknown nodes that start an item in one paragraph', function() {
+    $inline = [
+        ['type' => 'text', 'text' => 'Bare'],
+        ['type' => 'hardBreak'],
+        ['type' => 'emoji', 'attrs' => ['name' => 'smile', 'emoji' => '😄']],
+        ['type' => 'text', 'text' => 'item'],
+    ];
+    $upgrade = static fn(array $itemContent) => (new DocumentUpgrader())->upgrade(canonicalDocument([[
+        'type' => 'bulletList',
+        'content' => [['type' => 'listItem', 'content' => $itemContent]],
+    ]]))['content'][0]['content'][0]['content'];
+
+    expect($upgrade($inline))->toBe([['type' => 'paragraph', 'content' => $inline]])
+        ->and($upgrade([['type' => 'thirdPartyNode'], ['type' => 'text', 'text' => 'After']]))
+        ->toBe([['type' => 'paragraph', 'content' => [['type' => 'thirdPartyNode'], ['type' => 'text', 'text' => 'After']]]])
+        ->and($upgrade([]))->toBe([['type' => 'paragraph']]);
+});
+
 it('converts strict Vizy 3 blocks only with complete explicit mappings', function() {
     $typeUid = StringHelper::UUID();
     $oldPlacement = 'heading';
