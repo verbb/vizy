@@ -70,11 +70,9 @@ Field values inside blocks are returned the same way Craft returns the entry’s
 
 ## Editing a Vizy Field
 
-Saving a Vizy field replaces its whole document, so read the field first, change what you need, and send the complete document back with `elements_update`. Call `elements_field_schema` for the entry to see exactly what the field accepts.
+Saving a Vizy field replaces its whole document, so read the field first, change what you need, and send the complete document back with `elements_update`. The document can go back in the same shape `elements_get` returned it. Call `elements_field_schema` for the entry to see exactly what the field accepts, including the fields of each Block Type.
 
-Most of the document can be sent back as it was read. Leave out the `href` and `elementId` on links, as they’re only there to read. Blocks are saved in their stored form, with their values in `attrs.fieldSlots` in place of `blockType` and `fields`. The keys of `fieldSlots` are the UIDs of each field’s placement in the Block Type’s field layout, which the field schema lists for every Block Type alongside the field’s handle and the values it accepts.
-
-For example, if the field schema lists the Callout block’s `heading`, `featured` and `relatedArticles` fields at the placement UIDs below, these arguments to `elements_update` change the introduction and keep the block as it was:
+For example, these arguments to `elements_update` change the introduction and the Callout block’s heading, and keep everything else as it was read:
 
 ```json
 {
@@ -95,7 +93,8 @@ For example, if the field schema lists the Callout block’s `heading`, `feature
               "marks": [
                 {
                   "type": "link",
-                  "attrs": { "type": "url", "value": "https://example.com/guide", "newWindow": false }
+                  "attrs": { "type": "url", "value": "https://example.com/guide", "newWindow": false },
+                  "href": "https://example.com/guide"
                 }
               ]
             }
@@ -106,12 +105,13 @@ For example, if the field schema lists the Callout block’s `heading`, `feature
           "attrs": {
             "blockUid": "8f2c6a3e-5d1b-4c2a-9e7f-1a2b3c4d5e6f",
             "blockTypeUid": "0b7d9e21-4a6f-4f53-8c1e-6d2f0a9b8c7d",
-            "enabled": true,
-            "fieldSlots": {
-              "3a1f5c2e-8b7d-4e6a-9c0f-2d4b6e8a1c3e": "Before you start",
-              "7c40e9a2-1f3b-4d5c-8e6f-9a0b1c2d3e4f": true,
-              "e9124b7c-6a5d-4f2e-b1c0-3d8e7f6a5b4c": [17, 23]
-            }
+            "enabled": true
+          },
+          "blockType": "callout",
+          "fields": {
+            "heading": "Read this first",
+            "featured": true,
+            "relatedArticles": [17, 23]
           }
         }
       ]
@@ -120,6 +120,10 @@ For example, if the field schema lists the Callout block’s `heading`, `feature
 }
 ```
 
-Keep each existing block’s `blockUid`, and give a new block a new UUID. Include every field you want to keep, because a field left out of `fieldSlots` is saved empty. Matrix fields inside blocks aren’t part of `fieldSlots`. Their nested entries are read with the block and kept when it’s saved, but they can’t be changed through the Vizy field.
+The `href` and `elementId` on links and a block’s `blockType` are only there to read, so Vizy ignores them. To change where a link points, change its `attrs`, and to change a block’s type, change its `attrs.blockTypeUid`.
+
+To add a block, give it a new UUID as its `blockUid`, the `blockTypeUid` of the Block Type you want, and its values in `fields`. Keep each existing block’s `blockUid`. Include every field you want to keep, because a field left out of `fields` is saved empty. A handle the Block Type doesn’t have is rejected with a message listing the fields it does have. Matrix fields inside blocks can’t be changed through a Vizy field, so their values in `fields` are ignored and their nested entries stay as they are.
+
+Vizy stores block values keyed by the UID of each field’s placement in the Block Type’s field layout. A block can also be sent with its values in `attrs.fieldSlots` keyed by those placement UIDs, which the field schema lists, in place of `fields`. That’s also how to set a field whose handle more than one field in the layout uses.
 
 Vizy validates the document as it does when an editor saves the entry. The field’s Editor Config limits which formatting and nodes can be added, and its block settings limit which Block Types can be added. Block fields the user can’t see or edit keep their stored values, whatever the client sends. Sending `null` clears the field.

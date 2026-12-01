@@ -231,8 +231,8 @@ function mcpRead(array $f, User $user): ?array
 }
 
 /**
- * Turns a document read over MCP back into one the field accepts, as a client following the
- * input schema would: blocks swap `blockType` and `fields` for placement-keyed `fieldSlots`.
+ * Turns a document read over MCP into the stored form, with Block values in `attrs.fieldSlots`
+ * keyed by placement UID, which clients can also send.
  */
 function mcpWritable(array $f, array $document): array
 {
@@ -376,52 +376,98 @@ it('keeps links to elements the user can’t view without revealing them', funct
     expect($text[5]['marks'][0]['elementId'])->toBe($f['asset']->id);
 });
 
-it('describes each Block Type’s field slots in its input schema', function() {
+it('describes each Block Type’s fields by handle and placement UID in its input schema', function() {
     mcpSkipBeforeCraft512();
     $f = mcpFixture();
 
     $schema = $f['field']->getInputSchema();
     $variant = collect($schema['properties']['content']['items']['anyOf'])
         ->first(fn(array $variant) => ($variant['properties']['attrs']['properties']['blockTypeUid']['const'] ?? null) === $f['type']->uid);
+    $fields = $variant['properties']['fields']['properties'];
     $slots = $variant['properties']['attrs']['properties']['fieldSlots']['properties'];
 
     expect($schema['required'])->toBe(['type', 'attrs', 'content'])
         ->and($variant['title'])->toBe('Callout')
+        ->and(array_keys($fields))->toBe(array_values($f['handles']))
+        ->and($fields[$f['handles']['heading']]['title'])->toBe('Heading')
+        ->and($fields[$f['handles']['featured']]['type'])->toContain('boolean')
+        ->and($fields[$f['handles']['related']]['type'])->toContain('array')
         ->and(array_keys($slots))->toBe(array_values($f['slots']))
-        ->and($slots[$f['slots']['heading']]['description'])->toContain("`{$f['handles']['heading']}`")
-        ->and($slots[$f['slots']['featured']]['type'])->toContain('boolean')
-        ->and($slots[$f['slots']['related']]['type'])->toContain('array');
+        ->and($slots[$f['slots']['heading']]['description'])->toContain("`{$f['handles']['heading']}`");
 });
 
-it('round-trips a document read over MCP through elements_update', function() {
+it('round-trips a document read over MCP through elements_update, keyed by handle', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpFixture();
+    $before = $f['owner']->getFieldValue($f['field']->handle)->toArray();
+
+    // Sending back exactly what was read changes nothing.
+    $document = mcpRead($f, $f['admin']);
+    $saved = mcpUpdate($f, $f['admin'], $document);
+
+    expect($saved->getFieldValue($f['field']->handle)->toArray()['content'])->toBe($before['content']);
+
+    $document['content'][0]['content'][0]['text'] = 'Please read our ';
+    $document['content'][1]['fields'][$f['handles']['heading']] = 'Edited by handle';
+    $document['content'][] = [
+        'type' => 'vizyBlock',
+        'attrs' => ['blockUid' => $newUid = StringHelper::UUID(), 'blockTypeUid' => $f['type']->uid, 'enabled' => true],
+        'blockType' => $f['type']->handle,
+        'fields' => [$f['handles']['heading'] => 'Added over MCP', $f['handles']['related'] => []],
+    ];
+    $saved = mcpUpdate($f, $f['admin'], $document);
+    $value = mcpRead($f, $f['admin']);
+
+    expect($value['content'][0]['content'][0]['text'])->toBe('Please read our ')
+        ->and($value['content'][0]['content'][1]['marks'][1]['href'])->toBe('https://example.com/guide')
+        ->and($value['content'][1]['fields'][$f['handles']['heading']])->toBe('Edited by handle')
+        ->and($value['content'][1]['fields'][$f['handles']['related']])->toBe([$f['target']->id])
+        ->and($value['content'][1]['fields'][$f['handles']['note']])->toBe('Approved by legal')
+        ->and($value['content'][3]['attrs']['blockUid'])->toBe($newUid)
+        ->and($value['content'][3]['fields'][$f['handles']['heading']])->toBe('Added over MCP')
+        ->and(mcpStoredBlock($f, $saved, $f['disabledUid'])['enabled'])->toBeFalse()
+        ->and(mcpStoredBlock($f, $saved, $newUid)['fieldSlots'][$f['slots']['heading']])->toBe('Added over MCP');
+});
+
+it('still saves Block values keyed by placement UID', function() {
     mcpSkipBeforeCraft512();
     $f = mcpFixture();
     $before = $f['owner']->getFieldValue($f['field']->handle)->toArray();
 
     $document = mcpWritable($f, mcpRead($f, $f['admin']));
     $saved = mcpUpdate($f, $f['admin'], $document);
-    $after = $saved->getFieldValue($f['field']->handle)->toArray();
 
-    // Sending back what was read changes nothing.
-    expect($after['content'])->toBe($before['content']);
+    expect($saved->getFieldValue($f['field']->handle)->toArray()['content'])->toBe($before['content']);
 
-    $document['content'][0]['content'][0]['text'] = 'Please read our ';
-    $document['content'][] = ['type' => 'vizyBlock', 'attrs' => [
-        'blockUid' => $newUid = StringHelper::UUID(),
-        'blockTypeUid' => $f['type']->uid,
-        'enabled' => true,
-        'fieldSlots' => [$f['slots']['heading'] => 'Added over MCP', $f['slots']['related'] => []],
-    ]];
+    $document['content'][1]['attrs']['fieldSlots'][$f['slots']['heading']] = 'Edited by placement UID';
     $saved = mcpUpdate($f, $f['admin'], $document);
-    $value = mcpRead($f, $f['admin']);
 
-    expect($value['content'][0]['content'][0]['text'])->toBe('Please read our ')
-        ->and($value['content'][0]['content'][1]['marks'][1]['href'])->toBe('https://example.com/guide')
-        ->and($value['content'][1]['fields'][$f['handles']['related']])->toBe([$f['target']->id])
-        ->and($value['content'][3]['attrs']['blockUid'])->toBe($newUid)
-        ->and($value['content'][3]['fields'][$f['handles']['heading']])->toBe('Added over MCP')
-        ->and(mcpStoredBlock($f, $saved, $f['disabledUid'])['enabled'])->toBeFalse();
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['heading']])->toBe('Edited by placement UID');
 });
+
+it('explains why a Block’s values can’t be saved', function(Closure $change, string $message) {
+    mcpSkipBeforeCraft512();
+    $f = mcpFixture();
+    $document = $change($f, mcpRead($f, $f['admin']));
+
+    expect(fn() => mcpUpdate($f, $f['admin'], $document))->toThrow(ToolCallException::class, $message);
+})->with([
+    'an unknown handle' => [function(array $f, array $document) {
+        $document['content'][1]['fields']['headng'] = 'Typo';
+
+        return $document;
+    }, 'has no field with the handle `headng` that can be set'],
+    'values in fields and fieldSlots' => [function(array $f, array $document) {
+        $document['content'][1]['attrs']['fieldSlots'] = [$f['slots']['heading'] => 'Twice'];
+
+        return $document;
+    }, 'has both `fields` and `attrs.fieldSlots`'],
+    'a different blockType' => [function(array $f, array $document) {
+        $document['content'][1]['blockType'] = 'somethingElse';
+
+        return $document;
+    }, 'Change `blockTypeUid` to change a block’s type'],
+]);
 
 it('clears the field when given null', function() {
     mcpSkipBeforeCraft512();
@@ -442,10 +488,8 @@ it('rejects documents that don’t match the input schema', function(Closure $ch
     expect(fn() => (new CustomFieldSchema())->prepareValues($f['owner'], [$f['field']->handle => $document]))
         ->toThrow(ToolCallException::class, $message);
 })->with([
-    'a Block as it was read' => [fn(array $f, array $document) => $document, 'Invalid fields'],
-    'a read-only link href' => [function(array $f, array $document) {
-        $document = mcpWritable($f, $document);
-        $document['content'][0]['content'][1]['marks'][1]['href'] = 'https://example.com/guide';
+    'an unknown property on a block' => [function(array $f, array $document) {
+        $document['content'][1]['values'] = [];
 
         return $document;
     }, 'Invalid fields'],
@@ -469,6 +513,16 @@ it('rejects documents that don’t match the input schema', function(Closure $ch
     }, 'Invalid fields'],
 ]);
 
+it('accepts documents as they were read', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpFixture();
+    Craft::$app->getUser()->setIdentity($f['admin']);
+    $document = mcpRead($f, $f['admin']);
+
+    expect((new CustomFieldSchema())->prepareValues($f['owner'], [$f['field']->handle => $document]))
+        ->toBe([$f['field']->handle => $document]);
+});
+
 it('accepts empty attrs and field slots sent as JSON objects', function() {
     mcpSkipBeforeCraft512();
     $f = mcpFixture();
@@ -483,6 +537,11 @@ it('accepts empty attrs and field slots sent as JSON objects', function() {
             'enabled' => true,
             'fieldSlots' => [],
         ]],
+        ['type' => 'vizyBlock', 'attrs' => [
+            'blockUid' => StringHelper::UUID(),
+            'blockTypeUid' => $f['type']->uid,
+            'enabled' => true,
+        ], 'fields' => []],
     ]];
 
     expect((new CustomFieldSchema())->prepareValues($f['owner'], [$f['field']->handle => $document]))
@@ -493,14 +552,21 @@ it('keeps Block fields the user can’t edit at their stored values over MCP', f
     mcpSkipBeforeCraft512();
     $f = mcpFixture();
 
-    $document = mcpWritable($f, mcpRead($f, $f['author']));
-    $document['content'][1]['attrs']['fieldSlots'][$f['slots']['note']] = 'Tampered';
-    $document['content'][1]['attrs']['fieldSlots'][$f['slots']['heading']] = 'Changed by the author';
+    // Values keyed by handle are filtered once they're keyed by placement UID.
+    $document = mcpRead($f, $f['author']);
+    $document['content'][1]['fields'][$f['handles']['note']] = 'Tampered';
+    $document['content'][1]['fields'][$f['handles']['heading']] = 'Changed by the author';
     $saved = mcpUpdate($f, $f['author'], $document);
     $slots = mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'];
 
     expect($slots[$f['slots']['note']])->toBe('Approved by legal')
         ->and($slots[$f['slots']['heading']])->toBe('Changed by the author');
+
+    $document = mcpWritable($f, mcpRead($f, $f['author']));
+    $document['content'][1]['attrs']['fieldSlots'][$f['slots']['note']] = 'Tampered by UID';
+    $saved = mcpUpdate($f, $f['author'], $document);
+
+    expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['note']])->toBe('Approved by legal');
 
     $document['content'][1]['attrs']['fieldSlots'][$f['slots']['note']] = 'Changed by an admin';
     $saved = mcpUpdate($f, $f['admin'], $document);
@@ -541,11 +607,8 @@ it('reads Matrix rows in Blocks as nested entries and keeps them when the Block 
     expect(array_column($rows, 'id'))->toBe($rowIds)
         ->and($rows[0][$fixture->text->handle] ?? null)->toBe('First row');
 
-    // Matrix fields aren't part of `fieldSlots`, so the Block is sent back without them.
-    $block = $value['content'][0];
-    $block['attrs']['fieldSlots'] = [];
-    unset($block['blockType'], $block['fields']);
-    $value['content'][0] = $block;
+    // The Block goes back as it was read. Its Matrix rows can't be set this way, so they're kept.
+    $value['content'][0]['fields'][$fixture->matrix->handle] = [];
     Craft::$app->controller = new McpController('mcp', Craft::$app);
 
     try {

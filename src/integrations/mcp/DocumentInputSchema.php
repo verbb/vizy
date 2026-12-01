@@ -1,16 +1,13 @@
 <?php
 namespace verbb\vizy\integrations\mcp;
 
-use verbb\vizy\Vizy;
 use verbb\vizy\document\VizyDocument;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\models\BlockType;
 
 use craft\base\FieldInterface;
 use craft\base\InputSchemaFieldInterface;
-use craft\errors\FieldNotFoundException;
 use craft\fields\Json as JsonField;
-use craft\fields\Matrix;
 use craft\gql\GqlInputSchema;
 
 use Throwable;
@@ -18,10 +15,10 @@ use Throwable;
 /**
  * Describes the Vizy documents Craft's MCP tools can save (Craft 5.12+).
  *
- * This is the canonical document `VizyField::normalizeValue()` accepts, so a value saves
- * as if it were set from PHP. Each Block Type the field allows gets its own schema, naming
- * the placement UIDs its `fieldSlots` are keyed by along with each field's handle and the
- * values it accepts.
+ * This is the document `DocumentOutput` returns, which `DocumentInput` turns into the
+ * canonical form `VizyField::normalizeValue()` accepts. Each Block Type the field allows
+ * gets its own schema, describing its `fields` by handle and the placement UIDs its
+ * stored `attrs.fieldSlots` are keyed by.
  *
  * @internal
  */
@@ -59,7 +56,7 @@ final class DocumentInputSchema
 
         return [
             'type' => 'object',
-            'description' => 'A complete Vizy document. Saving replaces the whole field, so send every node, including the blocks you want to keep. Prose nodes from `elements_get` can be sent back as they are, without the read-only `href` and `elementId` on links. Blocks are read with `blockType` and `fields` keyed by handle, but saved with their values in `attrs.fieldSlots`, keyed by the placement UIDs this schema lists for each block type.',
+            'description' => 'A complete Vizy document. Saving replaces the whole field, so send every node, including the blocks you want to keep. A document from `elements_get` can be changed and sent back as it is. Its read-only `blockType` and link `href` and `elementId` are ignored.',
             'properties' => [
                 'type' => ['type' => 'string', 'const' => 'doc'],
                 'attrs' => [
@@ -95,6 +92,8 @@ final class DocumentInputSchema
                         'fieldSlots' => ['type' => 'object'],
                     ],
                 ],
+                'blockType' => ['type' => 'string', 'description' => 'A block’s Block Type handle. Read-only, and ignored when it matches `attrs.blockTypeUid`.'],
+                'fields' => ['type' => 'object', 'description' => 'A block’s field values, keyed by field handle.'],
                 'content' => [
                     'type' => 'array',
                     'description' => 'Child nodes.',
@@ -112,6 +111,8 @@ final class DocumentInputSchema
                                 'type' => 'object',
                                 'description' => 'For a link, its destination, such as `{"type": "url", "value": "https://example.com"}`, or `{"type": "entry", "targetUid": "…"}` to link to an entry by its UID.',
                             ],
+                            'href' => ['type' => 'string', 'description' => 'A link’s resolved URL. Read-only, and ignored.'],
+                            'elementId' => ['type' => 'integer', 'description' => 'The ID of the element a link points to. Read-only, and ignored.'],
                         ],
                         'required' => ['type'],
                         'additionalProperties' => false,
@@ -125,33 +126,48 @@ final class DocumentInputSchema
 
     private static function _blockSchema(BlockType $blockType, bool $existingOnly): array
     {
+        $fields = [];
         $slots = [];
+        $ambiguous = [];
 
-        foreach ($blockType->getFieldLayout()?->getCustomFieldElements() ?? [] as $placement) {
-            try {
-                $field = $placement->getField();
-            } catch (FieldNotFoundException) {
-                continue;
-            }
+        $placements = DocumentInput::settablePlacements($blockType);
 
-            $schema = self::_slotSchema($field);
+        foreach ($placements as $uid => $field) {
+            $slots[$uid] = [
+                'title' => $field->name,
+                'description' => "The `{$field->handle}` field, keyed by its placement UID.",
+            ];
+        }
 
-            if ($schema !== null && $placement->uid) {
-                $slots[$placement->uid] = $schema;
+        foreach (DocumentInput::handles($blockType) as $handle => $uid) {
+            if ($uid === null) {
+                $ambiguous[] = "`{$handle}`";
+            } else {
+                $fields[$handle] = self::_slotSchema($placements[$uid]);
             }
         }
 
-        $fieldSlots = ['type' => 'object', 'additionalProperties' => false];
+        $description = "A “{$blockType->name}” block (`{$blockType->handle}`). Keep `blockUid` for an existing block, or use a new UUID for a new one. Give its values in `fields`, keyed by field handle, as `elements_get` returns them, or in `attrs.fieldSlots`, keyed by placement UID. A field left out is saved empty.";
 
-        // An empty `properties` would encode as a JSON list, which isn't a valid schema.
-        if ($slots) {
-            $fieldSlots['properties'] = $slots;
+        if ($ambiguous) {
+            $description .= ' More than one field uses the handle ' . implode(', ', $ambiguous) . ', so send those in `attrs.fieldSlots`.';
         }
-
-        $description = "A “{$blockType->name}” block (`{$blockType->handle}`). Keep `blockUid` for an existing block, or use a new UUID for a new one. A field left out of `fieldSlots` is saved empty.";
 
         if ($existingOnly) {
             $description .= ' Existing blocks of this type can be kept, but new ones can’t be added.';
+        }
+
+        // An empty `properties` would encode as a JSON list, which isn't a valid schema. Unknown
+        // handles in `fields` are left to Vizy, which names the fields the block has.
+        $fieldsSchema = ['type' => 'object'];
+        $slotsSchema = ['type' => 'object', 'additionalProperties' => false];
+
+        if ($fields) {
+            $fieldsSchema['properties'] = $fields;
+        }
+
+        if ($slots) {
+            $slotsSchema['properties'] = $slots;
         }
 
         return [
@@ -164,22 +180,18 @@ final class DocumentInputSchema
                         'blockUid' => ['type' => 'string', 'minLength' => 1],
                         'blockTypeUid' => ['const' => $blockType->uid],
                         'enabled' => ['type' => 'boolean'],
-                        'fieldSlots' => $fieldSlots,
+                        'fieldSlots' => $slotsSchema,
                     ],
-                    'required' => ['blockUid', 'blockTypeUid', 'enabled', 'fieldSlots'],
+                    'required' => ['blockUid', 'blockTypeUid', 'enabled'],
                 ],
+                'fields' => $fieldsSchema,
             ],
             'required' => ['type', 'attrs'],
         ];
     }
 
-    private static function _slotSchema(FieldInterface $field): ?array
+    private static function _slotSchema(FieldInterface $field): array
     {
-        // Matrix rows inside Blocks are stored separately and kept as they are.
-        if ($field instanceof Matrix || !Vizy::$plugin->getFieldLifecycle()->canSerialize($field)) {
-            return null;
-        }
-
         // Like Craft, a field whose schema can't be built accepts anything.
         try {
             $schema = match (true) {
@@ -194,11 +206,13 @@ final class DocumentInputSchema
         $schema = GqlInputSchema::withNull($schema);
         $schema['title'] = $field->name;
         $description = array_filter([
-            "Field handle `{$field->handle}`.",
             $schema['description'] ?? null,
             $field->instructions,
         ]);
-        $schema['description'] = implode("\n\n", $description);
+
+        if ($description) {
+            $schema['description'] = implode("\n\n", $description);
+        }
 
         return $schema;
     }

@@ -6,6 +6,7 @@ use verbb\vizy\deprecations\VizyFieldConfigDeprecations;
 use verbb\vizy\deprecations\VizyFieldLegacySettingsDeprecations;
 use verbb\vizy\deprecations\VizyFieldPluginDeprecations;
 use verbb\vizy\deprecations\VizyFieldPurifierDeprecations;
+use verbb\vizy\document\InvalidDocumentException;
 use verbb\vizy\document\VizyDocument as CanonicalVizyDocument;
 use verbb\vizy\elements\Block;
 use verbb\vizy\gql\types\VizyDocumentType;
@@ -15,6 +16,7 @@ use verbb\vizy\helpers\FieldImagePreviews;
 use verbb\vizy\helpers\FieldLinkOptions;
 use verbb\vizy\helpers\FieldPlacements;
 use verbb\vizy\helpers\Matrix as MatrixHelper;
+use verbb\vizy\integrations\mcp\DocumentInput;
 use verbb\vizy\integrations\mcp\DocumentInputSchema;
 use verbb\vizy\integrations\mcp\DocumentOutput;
 use verbb\vizy\integrations\mcp\InputSchemaField;
@@ -54,6 +56,7 @@ use craft\validators\ArrayValidator;
 use yii\base\InvalidConfigException;
 
 use GraphQL\Type\Definition\Type;
+use Mcp\Exception\ToolCallException;
 use Throwable;
 
 class VizyField extends Field implements PreviewableFieldInterface, McpOutputField, InputSchemaField
@@ -450,6 +453,17 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
     public function normalizeValue(mixed $value, ElementInterface $element = null): CanonicalVizyDocument
     {
+        // Craft's MCP tools set the document a client sent, which can key Block fields by handle.
+        // Hosted fields are translated along with the document that contains them.
+        if (is_array($value) && $element && !$element instanceof Block && $this->_isMcpRequest()) {
+            try {
+                return Vizy::$plugin->getDocuments()->normalizeValue(DocumentInput::translate($value, $this), $element, $this);
+            } catch (InvalidDocumentException $exception) {
+                // Craft only shows the client the message of a tool call exception.
+                throw new ToolCallException($exception->getMessage(), 0, $exception);
+            }
+        }
+
         return $element
             ? Vizy::$plugin->getDocuments()->normalizeValue($value, $element, $this)
             : Vizy::$plugin->getDocuments()->normalizeDetached($value);
