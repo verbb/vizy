@@ -120,14 +120,35 @@ final class Renderer extends Component
             // Text is omit at the definition level; the renderer owns encoding + marks.
             // Adjacent text nodes render together so a shared mark opens once.
             if ($type === 'text') {
-                $textRun[] = $node;
+                $textRun[] = [
+                    'marks' => $node['marks'] ?? [],
+                    'html' => Html::encode((string)($node['text'] ?? '')),
+                ];
+
+                continue;
+            }
+
+            $render = $extensions->getRender('node', $type);
+
+            // The editor stores a mark on every inline node it covers, so a marked emoji,
+            // hard break or custom inline node joins the run and shares its neighbours'
+            // marks. A footnote reference stays out, so its own anchor never sits in a link.
+            if (
+                ($render['strategy'] ?? null) === 'type'
+                && is_array($node['marks'] ?? null)
+                && $node['marks'] !== []
+                && $type !== 'footnoteReference'
+            ) {
+                $textRun[] = [
+                    'marks' => $node['marks'],
+                    'html' => $this->_renderTypeNode($node, $render, $document, $config, $ctx, $path),
+                ];
 
                 continue;
             }
 
             $html .= $this->_renderTextRun($textRun, $ctx, $config);
             $textRun = [];
-            $render = $extensions->getRender('node', $type);
 
             if ($render === null) {
                 continue;
@@ -144,6 +165,10 @@ final class Renderer extends Component
         return $html . $this->_renderTextRun($textRun, $ctx, $config);
     }
 
+    /**
+     * Each run item holds its stored marks and its HTML, already encoded for text
+     * or rendered for a marked inline node.
+     */
     private function _renderTextRun(array $nodes, RenderContext $ctx, array $config): string
     {
         if ($nodes === []) {
@@ -191,7 +216,7 @@ final class Renderer extends Component
             $mark = $nodes[$i]['marks'][$depth] ?? null;
 
             if ($mark === null) {
-                $html .= Html::encode((string)($nodes[$i]['text'] ?? ''));
+                $html .= $nodes[$i]['html'];
 
                 continue;
             }

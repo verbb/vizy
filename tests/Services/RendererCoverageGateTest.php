@@ -112,6 +112,73 @@ it('nests marks in stored order and keeps a shared mark open across neighbouring
     );
 });
 
+it('keeps a shared mark open across marked emoji and hard breaks, as the editor shows', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    $link = static fn(string $value) => ['type' => 'link', 'attrs' => ['type' => 'url', 'value' => $value]];
+    $text = static fn(string $text, array $marks = []) => ['type' => 'text', 'text' => $text, 'marks' => $marks];
+    $emoji = static fn(array $marks) => ['type' => 'emoji', 'attrs' => ['name' => 'iphone', 'emoji' => '📱'], 'marks' => $marks];
+    $break = static fn(array $marks) => ['type' => 'hardBreak', 'marks' => $marks];
+    $paragraph = static fn(array $content) => ['type' => 'paragraph', 'content' => $content];
+    $span = '<span data-type="emoji" data-name="iphone">📱</span>';
+
+    $document = (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [
+            $paragraph([$text('Call us ', [$link('tel:5550100')]), $emoji([$link('tel:5550100')])]),
+            $paragraph([$emoji([$link('https://example.test/emoji')])]),
+            $paragraph([$text('Line 1', [$link('https://example.test/lines')]), $break([$link('https://example.test/lines')]), $text('Line 2', [$link('https://example.test/lines')])]),
+            $paragraph([$text('Bold ', [['type' => 'bold']]), $emoji([['type' => 'bold']]), $text(' end', [['type' => 'bold']])]),
+            $paragraph([$text('Hi ', [['type' => 'bold'], ['type' => 'highlight']]), $emoji([['type' => 'highlight']])]),
+            $paragraph([$text('Plain'), $break([]), $text('text')]),
+        ],
+    ], new Entry(['title' => 'Owner']), new VizyField(['name' => 'Body', 'handle' => 'body']));
+
+    expect((string)$document->render())->toBe(
+        '<p><a href="tel:5550100">Call us ' . $span . '</a></p>'
+        . '<p><a href="https://example.test/emoji">' . $span . '</a></p>'
+        . '<p><a href="https://example.test/lines">Line 1<br>Line 2</a></p>'
+        . '<p><strong>Bold ' . $span . ' end</strong></p>'
+        . '<p><strong><mark>Hi </mark></strong><mark>' . $span . '</mark></p>'
+        . '<p>Plain<br>text</p>',
+    );
+});
+
+it('never nests a marked footnote reference inside the surrounding link', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    $uid = StringHelper::UUID();
+    $link = ['type' => 'link', 'attrs' => ['type' => 'url', 'value' => 'https://example.test/a']];
+    $document = (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [
+            [
+                'type' => 'paragraph',
+                'content' => [
+                    ['type' => 'text', 'text' => 'Claim', 'marks' => [$link]],
+                    ['type' => 'footnoteReference', 'attrs' => ['footnoteUid' => $uid], 'marks' => [$link]],
+                    ['type' => 'text', 'text' => ' more', 'marks' => [$link]],
+                ],
+            ],
+            [
+                'type' => 'footnoteList',
+                'content' => [[
+                    'type' => 'footnoteItem',
+                    'attrs' => ['footnoteUid' => $uid],
+                    'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Source']]]],
+                ]],
+            ],
+        ],
+    ]);
+    $html = (string)$document->render();
+
+    expect($html)->toStartWith('<p><a href="https://example.test/a">Claim</a><sup ')
+        ->and($html)->toContain('</sup><a href="https://example.test/a"> more</a></p>')
+        ->and(substr_count($html, 'href="#fn-' . $uid . '"'))->toBe(1);
+});
+
 it('renders paired footnotes with accessible reference and backlink semantics', function() {
     $uid = StringHelper::UUID();
     $document = (new DocumentParser())->parse([

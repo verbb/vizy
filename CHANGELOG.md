@@ -15,6 +15,7 @@
 - Fixed a low-severity information disclosure vulnerability.
 - Fixed GraphQL `url` and `element` values for links in multi-site content pointing to the linked element on the request’s site instead of the entry’s own site, or returning `null` when it wasn’t live there. Vizy fields on users and addresses, which are stored on the primary site, now resolve links there, as Twig does.
 - Fixed GraphQL queries running a database query for every link and image in Vizy content, instead of once for each linked element.
+- Fixed links and formatting being split around emoji and line breaks on the front end, and links made of only an emoji not rendering. A link that spans an emoji or a line break now renders as one link, as it shows in the editor. GraphQL `html` for these nodes now includes the link or formatting tags.
 
 ## 4.1.1 - 2026-11-30
 
