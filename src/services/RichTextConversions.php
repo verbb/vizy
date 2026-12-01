@@ -260,6 +260,7 @@ final class RichTextConversions extends Component
         $siteIds = [];
         $groups = [];
         $diagnosticCounts = [];
+        $noticeCounts = [];
         $blockTypeCounts = [];
         $convertedValues = [];
         $feedbackSamples = [];
@@ -278,6 +279,7 @@ final class RichTextConversions extends Component
             &$siteIds,
             &$groups,
             &$diagnosticCounts,
+            &$noticeCounts,
             &$blockTypeCounts,
             &$convertedValues,
             &$feedbackSamples,
@@ -332,6 +334,11 @@ final class RichTextConversions extends Component
                     $diagnosticCounts[$code] = ($diagnosticCounts[$code] ?? 0) + 1;
                 }
 
+                foreach ($assessment['notices'] as $notice) {
+                    $code = $notice['code'];
+                    $noticeCounts[$code] = ($noticeCounts[$code] ?? 0) + 1;
+                }
+
                 foreach ($assessment['blockTypes'] as $uid => $count) {
                     $blockTypeCounts[$uid] = ($blockTypeCounts[$uid] ?? 0) + $count;
                 }
@@ -354,6 +361,7 @@ final class RichTextConversions extends Component
         }, ['dryRun' => true]);
 
         ksort($diagnosticCounts);
+        ksort($noticeCounts);
         ksort($groups);
         ksort($blockTypeCounts);
         $siteIds = array_map('intval', array_keys($siteIds));
@@ -453,6 +461,8 @@ final class RichTextConversions extends Component
                 'siteIds' => $siteIds,
                 'locationGroups' => array_values($groups),
                 'diagnosticCounts' => $diagnosticCounts,
+                // Notices describe how content is copied without making it lossy.
+                'noticeCounts' => $noticeCounts,
                 'blockTypeCounts' => $this->_blockTypeLabels($blockTypeCounts),
                 'samples' => $samples,
                 'samplesTruncated' => ($lossy + $failures) > count($samples),
@@ -1474,7 +1484,8 @@ final class RichTextConversions extends Component
     /**
      * Lists what the destination can't keep. For CKEditor and Redactor, pass the portable HTML
      * and the value the destination will store, so content its HTML Purifier or cleanup
-     * settings remove is reported too.
+     * settings remove is reported too. Notices describe how kept content changes, such as
+     * element links becoming fixed URLs, and don't make the value lossy.
      */
     private function _outboundAssessment(
         array $document,
@@ -1483,6 +1494,7 @@ final class RichTextConversions extends Component
         ?string $destinationValue = null,
     ): array {
         $diagnostics = [];
+        $notices = [];
         $blockTypes = [];
         $extensions = Vizy::$plugin->getExtensions();
         $nonTextNodes = ['horizontalRule', 'iframe', 'image', 'mediaEmbed'];
@@ -1511,6 +1523,7 @@ final class RichTextConversions extends Component
         $walk = function(array $nodes) use (
             &$walk,
             &$diagnostics,
+            &$notices,
             &$blockTypes,
             $extensions,
             $targetId,
@@ -1559,7 +1572,14 @@ final class RichTextConversions extends Component
                             'code' => 'unsupported-mark-discarded',
                             'message' => 'One or more marks cannot be represented in portable HTML.',
                         ];
+                    } elseif ($mark['type'] === 'link' && $this->_isElementLink($mark['attrs'] ?? null)) {
+                        $notices['element-links-fixed'] = $this->_elementLinksNotice();
                     }
+                }
+
+                // A linked image carries its link as a node attribute rather than a mark.
+                if ($targetId !== self::TARGET_PLAIN_TEXT && $type === 'image' && $this->_isElementLink($node['attrs']['link'] ?? null)) {
+                    $notices['element-links-fixed'] = $this->_elementLinksNotice();
                 }
 
                 if ($targetId === self::TARGET_PLAIN_TEXT) {
@@ -1605,11 +1625,45 @@ final class RichTextConversions extends Component
         }
 
         ksort($diagnostics);
+        ksort($notices);
         ksort($blockTypes);
 
         return [
             'diagnostics' => array_values($diagnostics),
+            'notices' => array_values($notices),
             'blockTypes' => $blockTypes,
+        ];
+    }
+
+    /**
+     * Whether link attrs point to an element. Portable HTML renders these to the element's
+     * current URL, so the destination doesn't keep the reference.
+     */
+    private function _isElementLink(mixed $attrs): bool
+    {
+        if (!is_array($attrs)) {
+            return false;
+        }
+
+        $targetUid = $attrs['targetUid'] ?? null;
+
+        if (in_array($attrs['type'] ?? null, ['entry', 'asset', 'category'], true) && is_string($targetUid) && $targetUid !== '') {
+            return true;
+        }
+
+        // Upgraded Vizy 3 links keep their reference tag in a URL link's value.
+        $value = $attrs['value'] ?? null;
+
+        return ($attrs['type'] ?? null) === 'url'
+            && is_string($value)
+            && preg_match('/(?:#|%23|\{)(?:entry|asset|category):\d+/', $value) === 1;
+    }
+
+    private function _elementLinksNotice(): array
+    {
+        return [
+            'code' => 'element-links-fixed',
+            'message' => 'Links to entries, assets and categories will be copied as their current URLs, and will not follow later changes to those URLs.',
         ];
     }
 

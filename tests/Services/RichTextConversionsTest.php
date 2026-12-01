@@ -585,6 +585,44 @@ namespace {
             ->and($result['summary']['copied'])->toBe(1);
     });
 
+    it('notes that element links become fixed URLs without making the copy lossy', function(array $content) {
+        $fixture = outboundVizyConversionFixture(outboundHtmlDocument($content), false, false);
+        $service = Vizy::$plugin->getRichTextConversions();
+        $assess = static fn(string $targetId): array => (new ReflectionMethod($service, '_outboundAssessment'))
+            ->invoke($service, Vizy::$plugin->getDocuments()->normalizeValue(Json::encode(outboundHtmlDocument($content)), $fixture['owner'], $fixture['field'])->toArray(), $targetId);
+        $ckeditor = $assess('ckeditor');
+        $plainText = $assess('plain-text');
+
+        expect($ckeditor['diagnostics'])->toBe([])
+            ->and(array_column($ckeditor['notices'] ?? [], 'code'))->toBe(['element-links-fixed'])
+            ->and($plainText['notices'] ?? [])->toBe([]);
+    })->with([
+        'an entry link' => [[
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Entry', 'marks' => [['type' => 'link', 'attrs' => [
+                'type' => 'entry', 'targetUid' => '12345678-1234-4234-8234-123456789012', 'siteMode' => 'current',
+            ]]]]]],
+        ]],
+        'an upgraded Vizy 3 reference' => [[
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Asset', 'marks' => [['type' => 'link', 'attrs' => ['type' => 'url', 'value' => '{asset:12@1:url}']]]]]],
+        ]],
+        'a linked image' => [[
+            ['type' => 'image', 'attrs' => ['assetUid' => '12345678-1234-4234-8234-123456789013', 'link' => [
+                'type' => 'category', 'targetUid' => '12345678-1234-4234-8234-123456789012', 'siteMode' => 'current',
+            ]]],
+        ]],
+    ]);
+
+    it('has no element link notice for URL links', function() {
+        $content = [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Site', 'marks' => [['type' => 'link', 'attrs' => ['type' => 'url', 'value' => 'https://example.com']]]]]]];
+        $fixture = outboundVizyConversionFixture(outboundHtmlDocument($content));
+        $service = Vizy::$plugin->getRichTextConversions();
+        $document = Vizy::$plugin->getDocuments()->normalizeValue(Json::encode(outboundHtmlDocument($content)), $fixture['owner'], $fixture['field']);
+        $plan = $service->analyzeFromVizy($fixture['field']->handle, $fixture['destinationField']->handle);
+
+        expect((new ReflectionMethod($service, '_outboundAssessment'))->invoke($service, $document->toArray(), 'ckeditor')['notices'] ?? null)->toBe([])
+            ->and($plan['content']['noticeCounts'] ?? null)->toBe([]);
+    });
+
     it('includes soft-deleted owners in outbound analysis', function() {
         $fixture = outboundVizyConversionFixture('<p>Retained trashed content.</p>');
         expect(Craft::$app->getElements()->deleteElement($fixture['owner']))->toBeTrue();

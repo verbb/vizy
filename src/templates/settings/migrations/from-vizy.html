@@ -261,6 +261,12 @@
                             </pk-alert>
                         {% endif %}
 
+                        {% if analysis.content.noticeCounts['element-links-fixed'] ?? 0 %}
+                            <pk-alert class="vizy-migration-notice" variant="info" size="sm">
+                                {{ 'Links to entries, assets and categories will be copied as their current URLs. They won’t update if those URLs change later.' | t('vizy') }}
+                            </pk-alert>
+                        {% endif %}
+
                         {% if analysis.content.blockTypeCounts %}
                             <h3>{{ 'Vizy Blocks retained only in the source' | t('vizy') }}</h3>
                             <table class="data fullwidth">

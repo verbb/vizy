@@ -10,6 +10,7 @@
 - Blocks whose Block Type template doesn’t exist are now skipped with a logged warning, as in Vizy 3, instead of the page failing to render. Templates passed to `render()` in the `blockTemplates` option must still exist.
 - Improved rendering performance for content upgraded from Vizy 3 that links to the same entry, asset or category several times.
 - The From Vizy review now compares the copy with what a CKEditor or Redactor field keeps after its HTML Purifier config, and lists content the field removes, such as unsupported embeds, details, task lists, layout columns, ruby text and footnote markup. Strict copies of that content now need `--allowLossy`, including content migrations generated before this release, which need regenerating with `--allowLossy` or `$strict = false`.
+- The From Vizy review now notes when a copy to CKEditor or Redactor keeps links to entries, assets or categories as their current URLs, because the destination field doesn’t store them as references, so they won’t update if those URLs change.
 
 ### Fixed
 - Fixed pages failing to render with a “Directory … not writable” warning on hosts where the `vendor` folder isn’t writable, when content had links or images. ([#397](https://github.com/verbb/vizy/issues/397))
