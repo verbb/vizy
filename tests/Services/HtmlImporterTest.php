@@ -477,3 +477,31 @@ it('still drops formatting whitespace between blocks and around inline content',
         ['type' => 'text', 'text' => ' today'],
     ]]]]]]]],
 ]);
+
+it('converts content after a stray closing tag', function(string $html, array $texts) {
+    $result = Vizy::$plugin->getHtmlImporter()->convert($html, VizyFixtureFactory::vizyField(), new HtmlImportOptions(strict: true));
+    $text = static function(array $node) use (&$text): string {
+        return ($node['text'] ?? '') . implode('', array_map($text, $node['content'] ?? []));
+    };
+
+    expect($result->diagnostics())->toBe([])
+        ->and(array_map($text, $result->document()->content()->nodes()))->toBe($texts);
+})->with([
+    'stray div' => ['<p>One</p></div><p>Two</p>', ['One', 'Two']],
+    'several stray divs' => ['<p>One</p></div></div><p>Two</p> <b>Three</b>', ['One', 'Two', 'Three']],
+    'stray body' => ['<p>One</p></body><p>Two</p>', ['One', 'Two']],
+    'stray html' => ['<p>One</p></html><p>Two</p>', ['One', 'Two']],
+    'stray body and html' => ['<p>One</p></body></html><p>Two</p><p>Three</p>', ['One', 'Two', 'Three']],
+    'stray div in a list item' => ['<ul><li>One</div>Two</li></ul><p>Three</p>', ['One', 'Two', 'Three']],
+]);
+
+it('still reports lossy markup after a stray closing tag', function() {
+    $result = Vizy::$plugin->getHtmlImporter()->convert('<div class="intro"><p>One</p></div></div><p>Two</p><h1 class="hero">Three</h1>', VizyFixtureFactory::vizyField());
+
+    expect(array_map(static fn($diagnostic): string => $diagnostic->code . ' ' . $diagnostic->path, $result->diagnostics()))->toBe([
+        'removedAttribute /div[1]',
+        'removedAttribute /h1[1]',
+        'disallowedHeading /h1[1]',
+    ])
+        ->and(Vizy::$plugin->getContentText()->project($result->document(), 1000))->toContain('One', 'Two', 'Three');
+});

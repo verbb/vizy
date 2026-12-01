@@ -110,7 +110,32 @@ final class HtmlImportConverter
             throw new HtmlImportException('HTML import could not locate its parsed fragment.');
         }
 
+        // A stray `</div>`, `</body>` or `</html>` in the source closes this wrapper early, and libxml
+        // places the rest of the markup after it, in `<body>`, `<html>` or a second `<html>`. A browser
+        // ignores these tags, so move that content back into the wrapper to convert it with the rest.
+        for ($node = $root; $node !== null && !$node instanceof DOMDocument; $node = $node->parentNode) {
+            while ($node->nextSibling) {
+                $this->_moveIntoRoot($root, $node->nextSibling);
+            }
+        }
+
         return $root;
+    }
+
+    private function _moveIntoRoot(DOMElement $root, DOMNode $node): void
+    {
+        // Only the content of libxml's document wrappers came from the source.
+        if ($node instanceof DOMElement && in_array(strtolower($node->tagName), ['html', 'body'], true)) {
+            while ($node->firstChild) {
+                $this->_moveIntoRoot($root, $node->firstChild);
+            }
+
+            $node->parentNode?->removeChild($node);
+
+            return;
+        }
+
+        $root->appendChild($node);
     }
 
     private function _convertBlockChildren(DOMNode $parent, int $depth): array
