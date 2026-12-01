@@ -11,6 +11,8 @@ use Craft;
 use craft\base\Component;
 use craft\base\ElementInterface;
 use craft\base\NestedElementInterface;
+use craft\db\Query;
+use craft\db\Table as CraftTable;
 use craft\events\DraftEvent;
 use craft\helpers\Json;
 
@@ -70,6 +72,7 @@ final class EditorAcknowledgements extends Component
         if (Craft::$app->getRequest()->getIsConsoleRequest()) {
             return;
         }
+
         $root = \verbb\vizy\helpers\EmbeddedOwners::scope($owner)['owner'] ?? null;
 
         if ($root) {
@@ -94,6 +97,7 @@ final class EditorAcknowledgements extends Component
         if ($request->getIsConsoleRequest()) {
             return;
         }
+
         $all = $request->getBodyParam('vizyTransport', []);
 
         if (!is_array($all)) {
@@ -123,6 +127,7 @@ final class EditorAcknowledgements extends Component
             if (isset($context['embeddedPath']) && ($document->toArray()['attrs']['_editorId'] ?? null) !== ($metadata['editorId'] ?? null)) {
                 continue;
             }
+
             $metadata['generation'] = (int)$metadata['generation'];
             $metadata['clientRevision'] = (int)$metadata['clientRevision'];
             // First autosave serializes the initial draft copy before applying
@@ -171,6 +176,7 @@ final class EditorAcknowledgements extends Component
             if ($draftValidation && !isset($item['committedDraft'])) {
                 continue;
             }
+
             $metadata = $item['metadata'];
             $assetResult = Vizy::$plugin->getAssetUploads()->resultForOwner($item['owner'], $item['field'])
                 ?? ['status' => 'complete', 'batchId' => null, 'errors' => [], 'deferredReason' => null];
@@ -211,16 +217,27 @@ final class EditorAcknowledgements extends Component
         if (Craft::$app->requestedRoute !== 'elements/apply-draft') {
             return;
         }
+
         $this->committedDraftIds = array_replace($this->committedDraftIds, $this->pendingDraftIds);
         $this->committedDraftUids = array_replace($this->committedDraftUids, $this->pendingDraftUids);
         $this->pendingDraftIds = $this->pendingDraftUids = [];
 
-        foreach ($this->accepted as &$item) {
+        foreach ($this->accepted as $editorId => &$item) {
             $root = \verbb\vizy\helpers\EmbeddedOwners::scope($item['owner'])['owner'] ?? $item['owner'];
 
             if (isset($item['committedDraft']) || !$this->_isDraftOwner($root)) {
                 continue;
             }
+
+            // Applying an outdated draft saves the draft, and entries nested in it, then deletes
+            // them before this commit. Their content can't be read any more, and there's no
+            // saved draft left for the editor to acknowledge.
+            if (!$this->_ownerExists($root)) {
+                unset($this->accepted[$editorId]);
+
+                continue;
+            }
+
             // Capture at the outer commit, not at response time: another writer
             // must not supply the version for this request's saved document.
             $item['committedDraft'] = [
@@ -254,6 +271,7 @@ final class EditorAcknowledgements extends Component
         ) {
             throw new RuntimeException('invalidRetryToken');
         }
+
         $batch = AssetUploadBatch::findOne((int)($payload['batchId'] ?? 0));
 
         foreach (['ownerType', 'ownerId', 'siteId', 'derivativeKey', 'fieldUid', 'ownerPlacementUid', 'snapshotHash', 'workFingerprint'] as $key) {
@@ -261,12 +279,18 @@ final class EditorAcknowledgements extends Component
                 throw new RuntimeException('staleRetryToken');
             }
         }
+
         return $payload;
     }
 
 
     // Private Methods
     // =========================================================================
+
+    private function _ownerExists(ElementInterface $owner): bool
+    {
+        return $owner->id && (new Query())->from(CraftTable::ELEMENTS)->where(['id' => $owner->id])->exists();
+    }
 
     private function _isDraftOwner(ElementInterface $owner): bool
     {
@@ -284,8 +308,10 @@ final class EditorAcknowledgements extends Component
             if (!$owner instanceof NestedElementInterface || !($parent = $owner->getOwner())) {
                 return false;
             }
+
             $owner = $parent;
         }
+
         return false;
     }
 
@@ -318,6 +344,7 @@ final class EditorAcknowledgements extends Component
         if (!$batch) {
             throw new RuntimeException('missingRetryBatch');
         }
+
         $payload = [
             'purpose' => self::RETRY_PURPOSE,
             'userId' => Craft::$app->getUser()->getId(),
@@ -336,6 +363,7 @@ final class EditorAcknowledgements extends Component
             'issuedAt' => time(),
             'expiresAt' => time() + self::RETRY_TTL,
         ];
+
         return rtrim(strtr(
             base64_encode(Craft::$app->getSecurity()->hashData(Json::encode($payload))),
             '+/',
@@ -348,6 +376,7 @@ final class EditorAcknowledgements extends Component
         $embedded = \verbb\vizy\helpers\EmbeddedOwners::scope($owner);
         $placement = $embedded ? $embedded['path'][0]['placementUid'] : FieldPlacements::uid($owner, $field);
         $owner = $embedded['owner'] ?? $owner;
+
         return ($context['ownerClass'] ?? null) === $owner::class
             && (int)($context['siteId'] ?? 0) === (int)$owner->siteId
             && ($context['fieldUid'] ?? null) === $field->uid

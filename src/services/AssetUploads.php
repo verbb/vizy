@@ -11,6 +11,8 @@ use verbb\vizy\records\AssetUploadBatch;
 use Craft;
 use craft\base\Component;
 use craft\base\ElementInterface;
+use craft\db\Query;
+use craft\db\Table as CraftTable;
 use craft\elements\Asset;
 use craft\events\ElementEvent;
 use craft\fields\Assets;
@@ -205,13 +207,20 @@ final class AssetUploads extends Component
             return $this->_result('nonFinalizable', null, 0, [], 'revisionAssetsNeverFinalize');
         }
 
-        $snapshot = Vizy::$plugin->getDocuments()->serializeValue($persistedSnapshot);
+        // Look for work before serializing the snapshot, which resolves every Block's Matrix
+        // rows. Most saves have none, and an owner deleted later in the same transaction (an
+        // applied draft, or an entry nested in it) has no rows left to resolve.
         $work = $this->_discoverWork($persistedSnapshot);
 
         if ($work === []) {
             return $this->_result('complete');
         }
 
+        if (!$this->_ownerExists($owner)) {
+            return $this->_result('nonFinalizable', null, 0, [], 'ownerDeleted');
+        }
+
+        $snapshot = Vizy::$plugin->getDocuments()->serializeValue($persistedSnapshot);
         $snapshotHash = hash('sha256', $snapshot);
         $workJson = Json::encode($work);
         $workFingerprint = $this->_workFingerprint($persistedSnapshot);
@@ -764,6 +773,7 @@ final class AssetUploads extends Component
 
         $this->flushing = true;
         $failed = [];
+        $error = null;
 
         try {
             $preflightErrors = $this->_registrationDestinationConflicts($keys);
@@ -776,7 +786,23 @@ final class AssetUploads extends Component
                     continue;
                 }
 
-                $result = $this->_finalizeSnapshot($registration['document'], $preflightErrors[$key] ?? [], $registration['sourceDraft'] ?? null);
+                try {
+                    $result = $this->_finalizeSnapshot($registration['document'], $preflightErrors[$key] ?? [], $registration['sourceDraft'] ?? null);
+                } catch (Throwable $exception) {
+                    // A deleted owner's content may no longer resolve, and there's nothing
+                    // left to finalize for it.
+                    if (!$this->_ownerExists($registration['owner'])) {
+                        unset($this->results[$key]);
+
+                        continue;
+                    }
+
+                    // Finish the other registrations before reporting the first failure.
+                    $error ??= $exception;
+
+                    continue;
+                }
+
                 $this->results[$key] = $result;
 
                 if ($result['status'] === 'failed') {
@@ -785,6 +811,10 @@ final class AssetUploads extends Component
             }
         } finally {
             $this->flushing = false;
+        }
+
+        if ($error) {
+            throw $error;
         }
 
         if ($failed !== [] && Craft::$app->getRequest()->getIsConsoleRequest()) {
@@ -810,7 +840,14 @@ final class AssetUploads extends Component
                 continue;
             }
 
-            foreach ($this->_discoverWork($registration['document']) as $item) {
+            try {
+                $work = $this->_discoverWork($registration['document']);
+            } catch (Throwable) {
+                // Finalizing the registration reports it, or skips a deleted owner.
+                continue;
+            }
+
+            foreach ($work as $item) {
                 if (($item['policy']['kind'] ?? null) !== 'field') {
                     continue;
                 }
@@ -926,6 +963,15 @@ final class AssetUploads extends Component
         }
 
         return $this->_isLivePreview() ? 'livePreview' : 'canonical';
+    }
+
+    /**
+     * Whether the owner's element row still exists. Applying a draft saves the draft and its
+     * nested entries, then hard-deletes them, in the same transaction as the publish.
+     */
+    private function _ownerExists(ElementInterface $owner): bool
+    {
+        return $owner->id && (new Query())->from(CraftTable::ELEMENTS)->where(['id' => $owner->id])->exists();
     }
 
     private function _hasActiveTransaction(): bool
