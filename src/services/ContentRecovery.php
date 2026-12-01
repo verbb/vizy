@@ -43,11 +43,13 @@ final class ContentRecovery extends Component
         if ($this->_restoring || !$owner->id || $owner instanceof \verbb\vizy\elements\Block) {
             return null;
         }
+
         $snapshot = $this->snapshot($owner, $field);
 
         if ($snapshot['sites'] === []) {
             return null;
         }
+
         $hash = $this->hash($snapshot);
         $existing = (new Query())->select(['id', 'reason'])->from(VizyTable::CONTENT_RECOVERY)
             ->where(['ownerId' => $owner->id, 'fieldUid' => $field->uid, 'snapshotHash' => $hash])->one();
@@ -65,8 +67,10 @@ final class ContentRecovery extends Component
             if ($reason === 'owner-save') {
                 $this->pruneAutomatic(self::AUTOMATIC_RETENTION, (int)$owner->id);
             }
+
             return (int)$existing['id'];
         }
+
         Craft::$app->getDb()->createCommand()->upsert(VizyTable::CONTENT_RECOVERY, [
             'ownerId' => $owner->id,
             'fieldUid' => $field->uid,
@@ -82,6 +86,7 @@ final class ContentRecovery extends Component
         if ($reason === 'owner-save') {
             $this->pruneAutomatic(self::AUTOMATIC_RETENTION, (int)$owner->id);
         }
+
         return $id;
     }
 
@@ -89,18 +94,91 @@ final class ContentRecovery extends Component
     {
         $seen = [];
 
-        foreach (Craft::$app->getElements()->getAllElementTypes() as $type) {
-            foreach ($type::find()->site('*')->unique(false)->status(null)->drafts(null)
-                ->provisionalDrafts(null)->revisions(null)->trashed(null)->each(100) as $owner) {
-                foreach ($owner->getFieldLayout()?->getCustomFields() ?? [] as $field) {
-                    if (!$field instanceof VizyField || !in_array($field->uid, $fieldUids, true)) {
-                        continue;
-                    }
-                    $key = $owner->id . ':' . FieldPlacements::uid($owner, $field);
+        // Only elements on a field layout that places an upgraded field can own its content. Find
+        // them by layout first, so the cost follows the owners rather than every element installed.
+        $layoutIds = [];
+        $placementUids = [];
 
-                    if (!isset($seen[$key])) {
-                        $this->capture($owner, $field, 'before-schema-upgrade');
-                        $seen[$key] = true;
+        foreach (Craft::$app->getFields()->getAllLayouts() as $layout) {
+            foreach ($layout->getCustomFieldElements() as $placement) {
+                if ($layout->id && in_array($placement->getFieldUid(), $fieldUids, true)) {
+                    $layoutIds[] = (int)$layout->id;
+                    $placementUids[] = $placement->uid;
+                }
+            }
+        }
+
+        // Craft's entry type merge soft-deletes the merged type's layout but leaves its entries'
+        // stored `fieldLayoutId` pointing at it, so check soft-deleted layouts that placed a field too.
+        $deletedLayouts = (new Query())->select(['id', 'config'])->from(Table::FIELDLAYOUTS)
+            ->where(['not', ['dateDeleted' => null]])->all();
+
+        foreach ($deletedLayouts as $row) {
+            $config = is_string($row['config']) ? Json::decodeIfJson($row['config']) : $row['config'];
+
+            foreach ($config['tabs'] ?? [] as $tab) {
+                foreach ($tab['elements'] ?? [] as $element) {
+                    if (in_array($element['fieldUid'] ?? null, $fieldUids, true)) {
+                        $layoutIds[] = (int)$row['id'];
+
+                        break 2;
+                    }
+                }
+            }
+        }
+
+        if ($layoutIds === []) {
+            return;
+        }
+
+        // The elements table includes drafts, revisions and trashed elements, which the queries below keep.
+        $idsByType = [];
+
+        foreach ((new Query())->select(['id', 'type'])->from(Table::ELEMENTS)->where(['fieldLayoutId' => $layoutIds])->orderBy(['id' => SORT_ASC])->all() as $row) {
+            $idsByType[$row['type']][(int)$row['id']] = (int)$row['id'];
+        }
+
+        // Garbage collection later hard-deletes those layouts, and the foreign key clears the stored
+        // `fieldLayoutId`. Any owner holding a value for a current placement is found by its content
+        // key too, however its stored layout ID ended up.
+        $contentKeys = ['or'];
+        $queryBuilder = Craft::$app->getDb()->getQueryBuilder();
+
+        foreach (array_unique(array_filter($placementUids)) as $placementUid) {
+            $contentKeys[] = $queryBuilder->jsonExtract('s.content', [$placementUid]) . ' IS NOT NULL';
+        }
+
+        if (count($contentKeys) > 1) {
+            $rows = (new Query())->select(['e.id', 'e.type'])->distinct()
+                ->from(['s' => Table::ELEMENTS_SITES])
+                ->innerJoin(['e' => Table::ELEMENTS], '[[e.id]] = [[s.elementId]]')
+                ->where(['not', ['s.content' => null]])
+                ->andWhere($contentKeys)
+                ->all();
+
+            foreach ($rows as $row) {
+                $idsByType[$row['type']][(int)$row['id']] = (int)$row['id'];
+            }
+        }
+
+        foreach (Craft::$app->getElements()->getAllElementTypes() as $type) {
+            $typeIds = $idsByType[$type] ?? [];
+            ksort($typeIds);
+
+            foreach (array_chunk(array_values($typeIds), 100) as $ids) {
+                foreach ($type::find()->id($ids)->site('*')->unique(false)->status(null)->drafts(null)
+                    ->provisionalDrafts(null)->revisions(null)->trashed(null)->all() as $owner) {
+                    foreach ($owner->getFieldLayout()?->getCustomFields() ?? [] as $field) {
+                        if (!$field instanceof VizyField || !in_array($field->uid, $fieldUids, true)) {
+                            continue;
+                        }
+
+                        $key = $owner->id . ':' . FieldPlacements::uid($owner, $field);
+
+                        if (!isset($seen[$key])) {
+                            $this->capture($owner, $field, 'before-schema-upgrade');
+                            $seen[$key] = true;
+                        }
                     }
                 }
             }
@@ -122,6 +200,7 @@ final class ContentRecovery extends Component
             if ($placement === null || !array_key_exists($placement, $content)) {
                 continue;
             }
+
             $value = $content[$placement];
             $sites[] = ['siteId' => (int)$row['siteId'], 'value' => $value];
             $this->_references($value, $references);
@@ -150,6 +229,7 @@ final class ContentRecovery extends Component
                 // fallback when the document cannot be fully normalized.
             }
         }
+
         $anchorConditions = ['or'];
 
         if ($references !== []) {
@@ -161,6 +241,7 @@ final class ContentRecovery extends Component
                 if ($blockUids === []) {
                     continue;
                 }
+
                 // Block UIDs are local to one placed Vizy document. Include the
                 // unclaimed legacy key only as an upgrade fallback; a claimed
                 // anchor must match this exact root/Hosted placement path.
@@ -172,6 +253,7 @@ final class ContentRecovery extends Component
                 ];
             }
         }
+
         $anchors = count($anchorConditions) === 1 ? [] : (new Query())->from(['a' => VizyTable::MATRIX_ANCHORS])
             ->innerJoin(['e' => Table::ELEMENTS], '[[a.id]] = [[e.id]]')
             ->select('a.id')->where($anchorConditions)->column();
@@ -190,23 +272,27 @@ final class ContentRecovery extends Component
                 sort($ids);
             }
         } while ($ids !== $before);
+
         $tables = [];
 
         foreach ([Table::ELEMENTS => 'id', Table::ELEMENTS_SITES => 'elementId', Table::ENTRIES => 'id', VizyTable::MATRIX_ANCHORS => 'id', Table::RELATIONS => 'sourceId'] as $table => $column) {
             $tables[$table] = $ids === [] ? [] : $this->_rows($table, [$column => $ids], $lock);
         }
+
         $tables[Table::ELEMENTS_OWNERS] = $ids === [] ? [] : $this->_rows(Table::ELEMENTS_OWNERS, ['or', ['ownerId' => $ids], ['elementId' => $ids]], $lock);
 
         foreach ([Table::DRAFTS => 'draftId', Table::REVISIONS => 'revisionId'] as $table => $column) {
             $derivativeIds = array_values(array_filter(array_column($tables[Table::ELEMENTS], $column)));
             $tables[$table] = $derivativeIds === [] ? [] : $this->_rows($table, ['id' => $derivativeIds], $lock);
         }
+
         $schema = [];
 
         foreach (array_unique(array_column($tables[Table::ENTRIES], 'typeId')) as $typeId) {
             $type = Craft::$app->getEntries()->getEntryTypeById((int)$typeId);
             $schema[$typeId] = $type ? ['uid' => $type->uid, 'layout' => $type->getFieldLayout()?->getConfig()] : null;
         }
+
         return [
             'version' => 1, 'ownerId' => (int)$owner->id, 'ownerUid' => $owner->uid,
             'ownerClass' => $owner::class, 'fieldUid' => $field->uid, 'placementUid' => $placement,
@@ -249,6 +335,7 @@ final class ContentRecovery extends Component
                             $node['attrs']['fieldSlots'][$placement->uid] = $nestedArray;
                         }
                     }
+
                     unset($node['attrs']['matrixAnchorUid']);
                 }
 
@@ -256,9 +343,11 @@ final class ContentRecovery extends Component
                     $node['content'] = $walk($node['content'], $scope, $path . '.' . $index . '.content');
                 }
             }
+
             return $nodes;
         };
         $canonical['content'] = $walk($canonical['content'], $document);
+
         return hash('sha256', Json::encode($this->_stable($canonical)));
     }
 
@@ -291,6 +380,7 @@ final class ContentRecovery extends Component
             if ($beforeId !== null) {
                 $query->andWhere(['<', 'id', $beforeId]);
             }
+
             $rows = $query->orderBy(['id' => SORT_DESC])->limit(500)->all();
             $deleteIds = [];
 
@@ -322,17 +412,20 @@ final class ContentRecovery extends Component
         if (!$record) {
             throw new RuntimeException("Unknown Vizy recovery record {$id}.");
         }
+
         $snapshot = Json::decode($record['snapshotJson']);
 
         if (($snapshot['version'] ?? null) !== 1 || !hash_equals($record['snapshotHash'], $this->hash($snapshot))) {
             throw new RuntimeException('The recovery record is corrupt or uses an unsupported format.');
         }
+
         $owner = Craft::$app->getElements()->getElementById($snapshot['ownerId'], $snapshot['ownerClass'], $snapshot['sites'][0]['siteId']);
         $field = $owner ? FieldPlacements::field($owner, $snapshot['fieldUid'], $snapshot['placementUid']) : null;
 
         if (!$owner || $owner->uid !== $snapshot['ownerUid'] || !$field instanceof VizyField) {
             throw new RuntimeException('Restore the original owner and Vizy field placement before restoring its content.');
         }
+
         $transaction = Craft::$app->getDb()->beginTransaction();
 
         try {
@@ -364,6 +457,7 @@ final class ContentRecovery extends Component
                         $row[$column] = null;
                     }
                 }
+
                 $this->_restoreRow(Table::ELEMENTS, $row);
             }
 
@@ -382,6 +476,7 @@ final class ContentRecovery extends Component
                     $this->_restoreRow($table, $row);
                 }
             }
+
             // Replace only edges belonging to the captured graph. Newer rows
             // remain available in the before-restore journal, never globally purged.
             Craft::$app->getDb()->createCommand()->delete(Table::RELATIONS, ['sourceId' => $ids])->execute();
@@ -414,6 +509,7 @@ final class ContentRecovery extends Component
                 if ($raw === false) {
                     throw new RuntimeException('A recovery site is missing. Restore the owner locale first.');
                 }
+
                 $content = $this->_decode($raw);
                 $content[$snapshot['placementUid']] = $site['value'];
                 Craft::$app->getDb()->createCommand()->update(Table::ELEMENTS_SITES, ['content' => $content], $where)->execute();
@@ -423,13 +519,16 @@ final class ContentRecovery extends Component
                     throw new RuntimeException('The restored document did not match its recovery record.');
                 }
             }
+
             $transaction->commit();
         } catch (Throwable $exception) {
             $transaction->rollBack();
+
             throw $exception;
         } finally {
             $this->_restoring = false;
         }
+
         Vizy::$plugin->getContentBaselines()->clear();
         Craft::$app->getElements()->invalidateCachesForElement($owner);
     }
@@ -447,6 +546,7 @@ final class ContentRecovery extends Component
         if (!array_is_list($value)) {
             ksort($value);
         }
+
         return array_map($this->_stable(...), $value);
     }
 
@@ -457,6 +557,7 @@ final class ContentRecovery extends Component
                 $values[$column->name] = Json::decode($values[$column->name]);
             }
         }
+
         $rowId = $values['id'] ?? null;
 
         if ($rowId === null) {
@@ -480,14 +581,17 @@ final class ContentRecovery extends Component
         if (!is_array($value)) {
             return $value;
         }
+
         $rows = $value !== [];
 
         foreach ($value as $item) {
             if (!is_array($item) || !isset($item['type'], $item['fields'])) {
                 $rows = false;
+
                 break;
             }
         }
+
         return array_map($this->_comparableRows(...), $rows ? array_values($value) : $value);
     }
 
@@ -515,6 +619,7 @@ final class ContentRecovery extends Component
                 throw new RuntimeException('An element identity has been reused; recovery refused to overwrite it.');
             }
         }
+
         $outside = (new Query())->from(Table::ELEMENTS_OWNERS)
             ->where(['elementId' => $ids])->andWhere(['not', ['ownerId' => $ids]])->exists();
 
@@ -545,6 +650,7 @@ final class ContentRecovery extends Component
         $schema = Craft::$app->getDb()->getTableSchema($table);
         $query = (new Query())->from($table)->where($where)->orderBy(array_fill_keys($schema->primaryKey, SORT_ASC));
         $command = $query->createCommand();
+
         return $lock ? Craft::$app->getDb()->createCommand($command->getRawSql() . ' FOR UPDATE')->queryAll() : $command->queryAll();
     }
 
@@ -553,11 +659,13 @@ final class ContentRecovery extends Component
         if ($value === null || $value === '') {
             return [];
         }
+
         $decoded = is_string($value) ? Json::decode($value) : $value;
 
         if (!is_array($decoded)) {
             throw new RuntimeException('Stored owner content could not be decoded. No content has been replaced.');
         }
+
         return $decoded;
     }
 
@@ -609,6 +717,7 @@ final class ContentRecovery extends Component
             if (is_string($uid) && $uid !== '') {
                 $blockUids[$uid] = true;
             }
+
             return;
         }
 
