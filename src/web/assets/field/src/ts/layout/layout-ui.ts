@@ -5,6 +5,7 @@ import {
     insertLayout,
     wrapInLayout,
 } from './commands';
+import { createUuid } from '../../../../shared/uuid';
 import { isInsideColumn } from './lookup';
 import { LayoutPresetChooser } from './preset-chooser';
 import {
@@ -80,7 +81,6 @@ function applyLayoutPreset(
     if (focus) {
         editor.view.focus();
     }
-    const createUid = () => crypto.randomUUID();
     const { from, to } = editor.state.selection;
     const selection = editor.state.selection;
     // Match TipTap wrapInLayout: NodeSelection or a wrapable range wraps;
@@ -89,7 +89,7 @@ function applyLayoutPreset(
         selection instanceof NodeSelection
         || canWrapSelection(editor, from, to)
     ) {
-        return wrapInLayout(editor, from, to, preset, createUid);
+        return wrapInLayout(editor, from, to, preset, createUuid);
     }
-    return insertLayout(editor, preset, from, createUid);
+    return insertLayout(editor, preset, from, createUuid);
 }

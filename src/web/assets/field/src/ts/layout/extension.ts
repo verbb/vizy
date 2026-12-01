@@ -1,6 +1,7 @@
 import { Extension } from '@tiptap/core';
 import { NodeSelection } from '@tiptap/pm/state';
 import type { NodeViewServices } from '../extensions';
+import { createUuid } from '../../../../shared/uuid';
 import {
     canWrapSelection,
     unwrapLayout,
@@ -28,7 +29,7 @@ export function createLayoutCommandsExtension(services: () => NodeViewServices) 
                             from,
                             to,
                             preset,
-                            () => crypto.randomUUID(),
+                            createUuid,
                             'small',
                             state,
                         );

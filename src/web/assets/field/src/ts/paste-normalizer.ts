@@ -2,6 +2,7 @@ import { Extension } from '@tiptap/core';
 import { DOMParser as ProseMirrorDOMParser, type Fragment } from '@tiptap/pm/model';
 import { Plugin } from '@tiptap/pm/state';
 import type { EditorView } from '@tiptap/pm/view';
+import { createUuid } from '../../../shared/uuid';
 import type { EditorManifest } from './types';
 import { isUuid } from './semantic/attrs';
 import { OPAQUE_CLIPBOARD_MIME, carriesPrivateContent } from './transport/opaque';
@@ -77,7 +78,7 @@ function normalizeOfficeFootnotes(root: DocumentFragment, enabled: boolean): voi
         const references = anchors.filter((anchor) => /^_(?:ftn|edn)ref\d+$/i.test(anchor.getAttribute('name') ?? '')
             && anchor.getAttribute('href') === `#_${definition.id}`);
         if (!references.length) continue;
-        const uid = crypto.randomUUID();
+        const uid = createUuid();
         const item = document.createElement('li');
         item.dataset.type = 'footnoteItem';
         item.dataset.footnoteUid = uid;

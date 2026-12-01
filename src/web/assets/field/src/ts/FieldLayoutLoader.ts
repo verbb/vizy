@@ -14,6 +14,8 @@ import type { VizyBlockElement } from './components/VizyBlockElement';
 import { applyCraftFieldHtml, prepareCraftFieldAssets } from './craft-field-html';
 import { installVizyMatrixPaste } from './craft-matrix-paste';
 import { wireDismissibleTips } from './dismissible-tips';
+import { createUuid } from '../../../shared/uuid';
+import { sha256Hex } from './sha256';
 import {
     FieldLayoutMountError,
     formatFieldLayoutError,
@@ -71,8 +73,11 @@ export async function hashFieldLayoutBlock(value: unknown): Promise<string> {
         }
         return JSON.stringify(item) ?? 'null';
     };
-    const canonical = serialize(value);
-    const digest = await crypto.subtle.digest('SHA-256', encode.encode(canonical));
+    const canonical = encode.encode(serialize(value));
+    // SubtleCrypto only exists in secure contexts. A CP served over plain HTTP (such as
+    // `http://*.test`) hashes in script instead, which gives the same digest.
+    if (!crypto.subtle) return sha256Hex(canonical);
+    const digest = await crypto.subtle.digest('SHA-256', canonical);
     return [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('');
 }
 
@@ -152,7 +157,7 @@ export class FieldLayoutLoader {
         const prepared = await Promise.all(mountable.map(async (item) => ({
             item,
             blockHash: await hashFieldLayoutBlock(item.block),
-            requestId: crypto.randomUUID(),
+            requestId: createUuid(),
         })));
 
         for (let index = 0; index < prepared.length; index += BATCH_LIMIT) {
@@ -328,7 +333,7 @@ export class FieldLayoutLoader {
 
         record.abortController?.abort();
         const controller = new AbortController();
-        const requestId = crypto.randomUUID();
+        const requestId = createUuid();
         record.status = 'loading';
         record.abortController = controller;
         record.requestId = requestId;
@@ -510,7 +515,7 @@ export class FieldLayoutLoader {
         this.#refreshControllers.get(blockUid)?.abort();
         const controller = new AbortController();
         this.#refreshControllers.set(blockUid, controller);
-        const requestId = crypto.randomUUID();
+        const requestId = createUuid();
         try {
             const response = await this.#requestRefresh({
                 editorContextToken: this.contextToken,

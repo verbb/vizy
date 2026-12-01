@@ -29,6 +29,7 @@ import {
 } from '@verbb/plugin-kit-icons';
 
 import { BLOCK_TYPE_FALLBACK_ICON, registerBlockTypeFallbackIcon } from '../../../shared/block-type-icon';
+import { createUuid } from '../../../shared/uuid';
 import './field-settings.css';
 
 // The registry starts empty; register only what this screen renders rather than
@@ -160,7 +161,7 @@ class VizyFieldSettingsElement extends LitElement {
         const name = window.prompt(t('Group name'), '');
         if (name === null) return;
 
-        const id = crypto.randomUUID();
+        const id = createUuid();
         this.#state.groups.push({
             id,
             name: t('Blocks'),

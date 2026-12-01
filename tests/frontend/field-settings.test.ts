@@ -2,6 +2,7 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { VizyFieldSettingsElement } from '../../src/web/assets/fieldsettings/src/ts/VizyFieldSettingsElement';
 import { installElementInternalsShim } from './support/element-internals';
+import { stubInsecureContextCrypto } from './support/insecure-crypto';
 
 // Must run before Plugin Kit's form-associated components are constructed.
 installElementInternalsShim();
@@ -257,6 +258,21 @@ describe('vizy field settings configurator', () => {
         expect(postedGroups(element).map((group) => group.name)).toEqual(['Content', 'Layout', 'Media']);
 
         prompt.mockRestore();
+    });
+
+    it('adds a group on a plain-HTTP CP without crypto.randomUUID', async () => {
+        const prompt = vi.spyOn(window, 'prompt').mockReturnValue('Media');
+        stubInsecureContextCrypto();
+
+        try {
+            element.addGroup();
+            await element.updateComplete;
+
+            expect(postedGroups(element).map((group) => group.name)).toEqual(['Content', 'Layout', 'Media']);
+        } finally {
+            vi.unstubAllGlobals();
+            prompt.mockRestore();
+        }
     });
 
     it('does not add a group when the add prompt is cancelled', async () => {

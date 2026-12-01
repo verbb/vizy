@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Editor } from '@tiptap/core';
 import { createEditorExtensions } from '../../src/web/assets/field/src/ts/editor-schema';
 import { normalizePastedHtml } from '../../src/web/assets/field/src/ts/paste-normalizer';
 import { restoreCanonicalFromEditor } from '../../src/web/assets/field/src/ts/transport/opaque';
 import type { CanonicalNode, EditorManifest } from '../../src/web/assets/field/src/ts/types';
+import { stubInsecureContextCrypto } from './support/insecure-crypto';
 
 const editors: Editor[] = [];
 
@@ -163,6 +164,17 @@ describe('schema-aware paste normalization', () => {
         expect(JSON.stringify(first)).not.toContain('[1]');
         const second = normalizePastedHtml(wordFootnote, { enabledNodes: ['footnoteReference'] });
         expect(second).not.toContain(reference?.attrs?.footnoteUid);
+    });
+
+    it('converts Word footnotes on a plain-HTTP CP without crypto.randomUUID', () => {
+        stubInsecureContextCrypto();
+        try {
+            const normalized = normalizePastedHtml(wordFootnote, { enabledNodes: ['footnoteReference'] });
+            expect(normalized).toMatch(/data-footnote-uid="[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"/);
+            expect(normalized).not.toContain('mso-element:footnote');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('keeps disabled or incomplete source footnotes readable without creating empty native notes', () => {

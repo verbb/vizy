@@ -1,6 +1,7 @@
 import { Editor, getMarkRange, posToDOMRect } from '@tiptap/core';
 import { BlockUiStateRegistry, FieldHostRegistry, type FieldHostRecord } from './registries';
 import { FieldLayoutLoader } from './FieldLayoutLoader';
+import { createUuid } from '../../../shared/uuid';
 import { eagerFieldLayoutBlockUids } from './field-layout-mount-policy';
 import { getFieldAdapter } from './transport/adapters';
 import {
@@ -886,7 +887,7 @@ export class VizyEditorElement extends HTMLElement {
                 editor,
                 manifest,
                 documentRevision: () => this.#revision,
-                createUid: () => crypto.randomUUID(),
+                createUid: createUuid,
                 prefetchBlockFieldLayout: async (args) => {
                     if (!this.#loader) return;
                     await this.#loader.prefetchNewBlock({

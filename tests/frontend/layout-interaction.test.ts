@@ -25,6 +25,7 @@ import {
 } from '../../src/web/assets/field/src/ts/extensions';
 import type { EditorManifest } from '../../src/web/assets/field/src/ts/types';
 import type { VizyBlockElement } from '../../src/web/assets/field/src/ts/components/VizyBlockElement';
+import { UUID_V4, stubInsecureContextCrypto } from './support/insecure-crypto';
 
 const editors: Editor[] = [];
 afterEach(() => {
@@ -583,6 +584,33 @@ describe('toolbar Layout control', () => {
         expect(activateLayoutControl(editor, { focus: false, presets: [single] })).toBe(true);
         expect(editor.state.doc.firstChild?.type.name).toBe('layout');
         expect(document.querySelector('pk-popup.vizy-layout-preset-popup')).toBeNull();
+    });
+
+    it('inserts and wraps a layout on a plain-HTTP CP without crypto.randomUUID', () => {
+        stubInsecureContextCrypto();
+        try {
+            const single = DEFAULT_LAYOUT_PRESETS.find((entry) => entry.id === 'two-columns')!;
+            const inserted = makeEditor({ type: 'doc', attrs: { schemaVersion: 2 }, content: [{ type: 'paragraph' }] });
+            expect(activateLayoutControl(inserted, { focus: false, presets: [single] })).toBe(true);
+            expect(inserted.state.doc.firstChild?.type.name).toBe('layout');
+            expect(inserted.state.doc.firstChild?.attrs.layoutUid).toMatch(UUID_V4);
+
+            const wrapped = makeEditor({
+                type: 'doc',
+                attrs: { schemaVersion: 2 },
+                content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Wrap me' }] }],
+            });
+            wrapped.commands.setNodeSelection(0);
+            // The command dispatches its own transaction, so call it directly rather than
+            // through the command manager, which would dispatch a second one.
+            const wrapCommand = wrapped.extensionManager.commands.wrapInLayout();
+            expect(wrapCommand({ editor: wrapped, state: wrapped.state } as never)).toBe(true);
+            expect(wrapped.state.doc.firstChild?.type.name).toBe('layout');
+            expect(wrapped.state.doc.firstChild?.attrs.layoutUid).toMatch(UUID_V4);
+            expect(wrapped.getText()).toContain('Wrap me');
+        } finally {
+            vi.unstubAllGlobals();
+        }
     });
 
     it('unwraps via the TipTap unwrapLayout command when already inside a layout', () => {
