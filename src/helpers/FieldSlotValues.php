@@ -8,7 +8,6 @@ use craft\base\FieldInterface;
 use craft\fields\BaseRelationField;
 use craft\fields\Checkboxes;
 use craft\fields\Date;
-use craft\fields\Json as JsonField;
 use craft\fields\Link;
 use craft\fields\MultiSelect;
 use craft\fields\Table;
@@ -40,12 +39,6 @@ final class FieldSlotValues
         // Element::setFieldValue will normalize again; VizyDocument is idempotent.
         if ($field instanceof VizyField && $element !== null) {
             return $field->normalizeValue($raw, $element);
-        }
-
-        // Craft Json only JSON-decodes on normalizeValueFromRequest. Leftover
-        // textarea strings (pre-craft.json adapter) would display double-encoded.
-        if ($field instanceof JsonField && is_string($raw) && $element !== null) {
-            return $field->normalizeValueFromRequest($raw, $element);
         }
 
         // Vizy 3 nested some Craft values as JSON text inside TipTap fieldSlots

@@ -10,7 +10,9 @@ use craft\elements\Entry;
 use craft\elements\User;
 use craft\elements\conditions\users\AdminConditionRule;
 use craft\fieldlayoutelements\CustomField;
+use craft\fields\Date;
 use craft\fields\Entries as EntriesField;
+use craft\fields\Json as JsonField;
 use craft\fields\Lightswitch;
 use craft\fields\PlainText;
 use craft\helpers\StringHelper;
@@ -214,6 +216,95 @@ function mcpFixture(): array
             'note' => $noteSlot,
         ],
     ];
+}
+
+/**
+ * The shared Vizy field with one Block Type holding a JSON field, a Date field that shows its
+ * time zone and a Plain Text field, and an entry with one empty Block of that type.
+ */
+function mcpValuesFixture(): array
+{
+    $suffix = StringHelper::randomString(5);
+    $json = mcpSavedField(new JsonField(['name' => 'Data', 'handle' => 'mcpData' . $suffix]));
+    $starts = mcpSavedField(new Date([
+        'name' => 'Starts',
+        'handle' => 'mcpStarts' . $suffix,
+        'showDate' => true,
+        'showTime' => true,
+        'showTimeZone' => true,
+    ]));
+    $label = mcpSavedField(new PlainText(['name' => 'Label', 'handle' => 'mcpLabel' . $suffix]));
+
+    $layout = new FieldLayout(['uid' => StringHelper::UUID(), 'type' => Block::class]);
+    $layout->setTabs([new FieldLayoutTab([
+        'layout' => $layout,
+        'name' => 'Fields',
+        'elements' => array_map(
+            static fn($field) => ['type' => CustomField::class, 'fieldUid' => $field->uid],
+            [$json, $starts, $label],
+        ),
+    ])]);
+    $type = new BlockType(['uid' => StringHelper::UUID(), 'name' => 'Values', 'handle' => 'values' . $suffix]);
+    $type->setFieldLayout($layout);
+    expect(Vizy::$plugin->getBlockTypes()->saveBlockType($type))->toBeTrue();
+    $type = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($type->uid);
+    [$jsonSlot, $startsSlot, $labelSlot] = array_map(
+        static fn($placement) => $placement->uid,
+        $type->getFieldLayout()->getCustomFieldElements(),
+    );
+
+    $field = VizyFixtureFactory::vizyField();
+    $field->richTextOnly = false;
+    $field->blockTypePickerGroups = [['name' => 'Root', 'blockTypeUids' => [$type->uid]]];
+    expect(Craft::$app->getFields()->saveField($field))->toBeTrue();
+    Craft::$app->getFields()->refreshFields();
+    $field = Craft::$app->getFields()->getFieldByUid($field->uid);
+    $owner = VizyFixtureFactory::entry('MCP values ' . $suffix);
+
+    // The entry type's layout keeps its own copy of the field, from before it changed.
+    foreach ($owner->getFieldLayout()->getCustomFieldElements() as $placement) {
+        $layoutField = $placement->getField();
+
+        if ($layoutField instanceof VizyField && $layoutField->uid === $field->uid) {
+            $layoutField->richTextOnly = false;
+            $layoutField->blockTypePickerGroups = $field->blockTypePickerGroups;
+        }
+    }
+
+    $f = [
+        'admin' => AssetSpikeFixture::ensureAdminUser(),
+        'type' => $type,
+        'field' => $field,
+        'owner' => $owner,
+        'blockUid' => StringHelper::UUID(),
+        'handles' => ['json' => $json->handle, 'starts' => $starts->handle, 'label' => $label->handle],
+        'slots' => ['json' => $jsonSlot, 'starts' => $startsSlot, 'label' => $labelSlot],
+    ];
+    $owner->setFieldValue($field->handle, mcpValuesDocument($f, []));
+    expect(Craft::$app->getElements()->saveElement($owner))->toBeTrue(json_encode($owner->getErrors()));
+    Vizy::$plugin->getContentBaselines()->clear();
+    $f['owner'] = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)->one();
+
+    return $f;
+}
+
+function mcpValuesDocument(array $f, array $fieldSlots): array
+{
+    return ['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => [
+        ['type' => 'vizyBlock', 'attrs' => [
+            'blockUid' => $f['blockUid'],
+            'blockTypeUid' => $f['type']->uid,
+            'enabled' => true,
+            'fieldSlots' => $fieldSlots,
+        ]],
+    ]];
+}
+
+function mcpValuesBlockValue(array $f, Entry $entry, string $key): mixed
+{
+    $document = $entry->getFieldValue($f['field']->handle);
+
+    return $document->blockElement($document->blocks()[0])->getFieldValue($f['handles'][$key]);
 }
 
 function mcpEntries(): \craft\mcp\elements\ElementAdapter
@@ -622,4 +713,18 @@ it('reads Matrix rows in Blocks as nested entries and keeps them when the Block 
 
     expect(array_map(fn(Entry $row) => $row->id, $rows))->toBe($rowIds)
         ->and(array_map(fn(Entry $row) => $row->getFieldValue($fixture->text->handle), $rows))->toBe(['First row', 'Second row']);
+});
+
+it('saves JSON field values in Blocks over MCP as they were sent', function() {
+    mcpSkipBeforeCraft512();
+    $f = mcpValuesFixture();
+
+    // A JSON field accepts any value over MCP, including a JSON string.
+    foreach (['1.10', '123', 'hello', '{"kept":"text"}', ['enabled' => true, 'literal' => '{"kept":"string"}'], [1, 2]] as $value) {
+        $saved = mcpUpdate($f, $f['admin'], mcpValuesDocument($f, [$f['slots']['json'] => $value]));
+
+        expect(mcpStoredBlock($f, $saved, $f['blockUid'])['fieldSlots'][$f['slots']['json']] ?? null)->toBe($value)
+            ->and(mcpValuesBlockValue($f, $saved, 'json')?->getValue())->toBe($value)
+            ->and(mcpRead($f, $f['admin'])['content'][0]['fields'][$f['handles']['json']] ?? null)->toBe($value);
+    }
 });

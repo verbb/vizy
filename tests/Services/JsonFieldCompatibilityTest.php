@@ -18,6 +18,7 @@ use verbb\vizy\document\VizyDocument;
 use verbb\vizy\elements\Block;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\helpers\FieldPlacements;
+use verbb\vizy\legacy\Vizy3DocumentAdapter;
 use verbb\vizy\models\BlockType;
 use verbb\vizy\Vizy;
 
@@ -33,7 +34,7 @@ use verbb\vizy\Vizy;
  *   blockUid: string,
  * }
  */
-function jsonFieldCompatibilityFixture(array $jsonValue, string $plainValue): array
+function jsonFieldCompatibilityFixture(mixed $jsonValue, string $plainValue): array
 {
     $suffix = StringHelper::randomString(8);
     $json = new JsonField(['name' => 'Structured JSON', 'handle' => 'structuredJson' . $suffix]);
@@ -256,4 +257,64 @@ it('migrates Vizy 3 JSON fields without decoding JSON-looking Plain Text', funct
     expect($result['state'])->toBe('verified', Json::encode($result))
         ->and($migrated['json'])->toBe($jsonValue)
         ->and($migrated['plain'])->toBe($plainValue);
+});
+
+it('keeps top-level JSON strings in Block JSON fields as strings', function() {
+    // The editor sends a JSON field's decoded value, so `"1.10"` typed into the field arrives as the string `1.10`.
+    $fixture = jsonFieldCompatibilityFixture('1.10', 'placeholder');
+
+    expect(jsonFieldCompatibilityValues($fixture, $fixture['owner'])['json'])->toBe('1.10');
+
+    foreach (['123', 'true', 'null', '[1,2]', '{"a":1}', 'hello'] as $value) {
+        $owner = Entry::find()->id($fixture['owner']->id)->siteId($fixture['owner']->siteId)->status(null)->one();
+        $document = $owner->getFieldValue($fixture['field']->handle)->toArray();
+        $document['content'][0]['attrs']['fieldSlots'][$fixture['jsonPlacement']] = $value;
+        $owner->setFieldValue($fixture['field']->handle, $document);
+        expect(Craft::$app->getElements()->saveElement($owner))->toBeTrue($value . ': ' . Json::encode($owner->getErrors()));
+
+        $saved = Entry::find()->id($owner->id)->siteId($owner->siteId)->status(null)->one();
+        $slots = $saved->getFieldValue($fixture['field']->handle)->toArray()['content'][0]['attrs']['fieldSlots'];
+
+        expect($slots[$fixture['jsonPlacement']])->toBe($value)
+            ->and(jsonFieldCompatibilityValues($fixture, $saved)['json'])->toBe($value);
+    }
+});
+
+it('decodes Vizy 3 JSON field text when converting legacy Blocks', function() {
+    $fixture = jsonFieldCompatibilityFixture(['placeholder' => true], 'placeholder');
+    $legacyBlock = static fn(string $uid, mixed $json, string $plain): array => [
+        'type' => 'vizyBlock',
+        'attrs' => [
+            'id' => $uid,
+            'enabled' => true,
+            'values' => [
+                'type' => 'legacy-json-values',
+                'content' => ['fields' => ['jsonPayload' => $json, 'jsonText' => $plain]],
+            ],
+        ],
+    ];
+    $schemaMap = [
+        'legacy-json-values' => [
+            'blockTypeUid' => $fixture['blockType']->uid,
+            'placementUids' => [
+                'jsonPayload' => $fixture['jsonPlacement'],
+                'jsonText' => $fixture['plainPlacement'],
+            ],
+        ],
+    ];
+
+    // Vizy 3 stored a JSON field's text, and Plain Text that looks like JSON is still text.
+    $converted = (new Vizy3DocumentAdapter())->convert([
+        $legacyBlock(StringHelper::UUID(), '{"source":"Vizy 3","limit":10}', '{"source":"plain text"}'),
+        $legacyBlock(StringHelper::UUID(), '"1.10"', '[1,2]'),
+        $legacyBlock(StringHelper::UUID(), '', ''),
+    ], $schemaMap);
+    $slots = array_map(static fn(array $node) => $node['attrs']['fieldSlots'], $converted['content']);
+
+    expect($slots[0][$fixture['jsonPlacement']])->toBe(['source' => 'Vizy 3', 'limit' => 10])
+        ->and($slots[0][$fixture['plainPlacement']])->toBe('{"source":"plain text"}')
+        ->and($slots[1][$fixture['jsonPlacement']])->toBe('1.10')
+        ->and($slots[1][$fixture['plainPlacement']])->toBe('[1,2]')
+        ->and($slots[2][$fixture['jsonPlacement']])->toBe('')
+        ->and($slots[2][$fixture['plainPlacement']])->toBe('');
 });

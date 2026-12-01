@@ -6,6 +6,8 @@ use verbb\vizy\document\VizyDocument;
 
 use Craft;
 use craft\elements\Asset;
+use craft\errors\FieldNotFoundException;
+use craft\fields\Json as JsonField;
 use craft\helpers\Db;
 use craft\validators\HandleValidator;
 
@@ -459,6 +461,7 @@ final class Vizy3DocumentAdapter
         }
 
         $fieldSlots = [];
+        $jsonFields = $this->_jsonFields($mapping['blockTypeUid']);
 
         foreach ($legacyFields as $legacyPlacement => $value) {
             $canonicalPlacement = $mapping['placementUids'][$legacyPlacement] ?? null;
@@ -473,6 +476,14 @@ final class Vizy3DocumentAdapter
                 throw new LegacyDocumentConversionException(
                     "Multiple legacy placement keys claim canonical placement '{$canonicalPlacement}' on legacy Block Type '{$legacyTypeId}'."
                 );
+            }
+
+            // Vizy 3 stored a JSON field's text, but Vizy 4 stores its decoded value, as
+            // Craft does. Decode it the way Craft reads a submitted JSON field, which keeps
+            // invalid text as Craft's error value.
+            if (isset($jsonFields[$canonicalPlacement]) && is_string($value) && $value !== '') {
+                $jsonField = $jsonFields[$canonicalPlacement];
+                $value = $jsonField->serializeValue($jsonField->normalizeValueFromRequest($value, null), null);
             }
 
             // Nested Vizy bare lists / JSON strings pass through for runtime convert via the
@@ -504,5 +515,28 @@ final class Vizy3DocumentAdapter
         }
 
         return $converted;
+    }
+
+    /**
+     * The JSON fields in a Block Type's field layout, keyed by placement UID.
+     */
+    private function _jsonFields(string $blockTypeUid): array
+    {
+        $fields = [];
+        $layout = Vizy::$plugin->getBlockTypes()->getBlockTypeByUid($blockTypeUid)?->getFieldLayout();
+
+        foreach ($layout?->getCustomFieldElements() ?? [] as $placement) {
+            try {
+                $field = $placement->getField();
+            } catch (FieldNotFoundException) {
+                continue;
+            }
+
+            if ($field instanceof JsonField) {
+                $fields[$placement->uid] = $field;
+            }
+        }
+
+        return $fields;
     }
 }
