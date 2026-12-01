@@ -191,3 +191,52 @@ it('reuses a manual config from the incoming YAML when a deploy has admin change
         [$general->allowAdminChanges, $projectConfig->readOnly] = $before;
     }
 });
+
+it('uses the editor config the incoming YAML assigns to a field when its conversion has changed since', function() {
+    $general = Craft::$app->getConfig()->getGeneral();
+    $projectConfig = Craft::$app->getProjectConfig();
+    $configs = Vizy::$plugin->getEditorConfigs();
+    $before = [$general->allowAdminChanges, $projectConfig->readOnly];
+    $external = new ReflectionProperty($projectConfig, '_externalConfig');
+    $migrator = new ManualEditorConfigMigrator();
+    $decoded = ['label' => 'Earlier conversion ' . StringHelper::randomString(8), 'buttons' => ['formatting', 'bold']];
+    $settings = ['configSelectionMode' => 'manual', 'manualConfig' => Json::encode($decoded)];
+    $fieldUid = StringHelper::UUID();
+    $id = 'imported-' . strtolower(StringHelper::randomString(12));
+    $path = EditorConfigs::PROJECT_CONFIG_PATH;
+
+    try {
+        // Another environment ran the upgrade on an earlier Vizy, which converted this config
+        // differently, and committed the config it minted with the field that uses it.
+        $earlier = $migrator->toAuthorablePayload($decoded, $fieldUid);
+        $earlier['toolbar'] = ['formatting', 'bold'];
+        unset($earlier['dropdowns']);
+        $configs->saveConfig($id, $earlier);
+        $yamlValue = $projectConfig->get("{$path}.{$id}");
+        $configs->removeConfig($id);
+        $incoming = $projectConfig->get();
+        $incoming['plugins']['vizy']['editorConfigs'][$id] = $yamlValue;
+        $incoming['fields'][$fieldUid] = ['type' => verbb\vizy\fields\VizyField::class, 'settings' => ['editorConfig' => $id]];
+        $external->setValue($projectConfig, new ReadOnlyProjectConfigData($incoming, $projectConfig));
+
+        $general->allowAdminChanges = false;
+        $plan = $migrator->plan($settings, $fieldUid);
+        expect($plan['diagnostics'])->toBe([])
+            ->and($plan['editorConfig'])->toBe($id)
+            ->and($plan['mint']['id'] ?? null)->toBe($id);
+
+        // The write matches the YAML, so applying it afterwards has nothing to change.
+        $migrator->applyMints([['editorConfigMint' => $plan['mint']]]);
+        expect($projectConfig->get("{$path}.{$id}"))->toBe($yamlValue);
+
+        // Another field the YAML doesn't assign still needs admin changes.
+        $other = $migrator->plan($settings, StringHelper::UUID());
+        expect($other['diagnostics'][0]['code'])->toBe('manualEditorConfigRequiresAdminChanges');
+    } finally {
+        $external->setValue($projectConfig, null);
+        $projectConfig->readOnly = false;
+        $general->allowAdminChanges = true;
+        if ($configs->getConfig($id) !== null) $configs->removeConfig($id);
+        [$general->allowAdminChanges, $projectConfig->readOnly] = $before;
+    }
+});

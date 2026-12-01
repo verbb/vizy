@@ -105,6 +105,51 @@ it('keeps Vizy 3 quote and code-block buttons as Formatting members and node cap
         ->and($payload['toolbar'])->toContain('horizontalRule');
 });
 
+it('keeps the Formatting dropdown for a Vizy 3 formatting button without formatting options', function() {
+    $migrator = new ManualEditorConfigMigrator();
+    $payload = $migrator->toAuthorablePayload(['buttons' => ['bold', 'formatting', 'italic']], 'legacy-formatting-button');
+
+    // Vizy 3 showed its default Formatting options when the config had no `formatting` key.
+    expect($payload['toolbar'])->toBe(['bold', 'dropdown:formatting', 'italic'])
+        ->and($payload['dropdowns']['formatting'])->toBe([
+            'paragraph', 'codeBlock', 'blockquote', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6',
+        ]);
+
+    // An empty options list showed the same defaults in Vizy 3.
+    $emptyOptions = $migrator->toAuthorablePayload(['buttons' => ['bold', 'formatting'], 'formatting' => []], 'legacy-formatting-empty');
+    expect($emptyOptions['toolbar'])->toBe(['bold', 'dropdown:formatting'])
+        ->and($emptyOptions['dropdowns']['formatting'])->toHaveCount(9);
+
+    // A file config shows the dropdown in the editor.
+    $configs = Vizy::$plugin->getEditorConfigs();
+    $id = 'legacy-formatting-' . strtolower(StringHelper::randomString(8));
+    $path = Craft::$app->getPath()->getConfigPath() . '/vizy/' . $id . '.json';
+    craft\helpers\FileHelper::createDirectory(dirname($path));
+    file_put_contents($path, Json::encode(['buttons' => ['formatting', 'bold']]));
+
+    try {
+        $configs->invalidate();
+        $field = new verbb\vizy\fields\VizyField(['uid' => StringHelper::UUID(), 'editorConfig' => $id]);
+        $controls = Vizy::$plugin->getEditorManifests()->build($field)['toolbar']['controls'];
+
+        expect(array_column($controls, 'id'))->toBe(['dropdown:formatting', 'bold']);
+    } finally {
+        unlink($path);
+        $configs->invalidate();
+    }
+});
+
+it('converts a Vizy 3 formatting button with formatting options exactly as Vizy 4.1 did', function() {
+    // Configs minted from this shape are already in Project Config, so their payload and
+    // fingerprint must not change. The dropdown stays first and the raw button ID stays put.
+    $payload = (new ManualEditorConfigMigrator())->toAuthorablePayload([
+        'buttons' => ['bold', 'formatting', 'italic'], 'formatting' => ['paragraph', 'h2'],
+    ], 'legacy-formatting-options');
+
+    expect($payload['toolbar'])->toBe(['dropdown:formatting', 'bold', 'formatting', 'italic'])
+        ->and($payload['dropdowns'])->toBe(['formatting' => ['paragraph', 'heading2']]);
+});
+
 it('translates Vizy 3 line break, clear format and table menu IDs with deprecation warnings', function() {
     $original = Craft::$app->getDeprecator();
     $warned = new ReflectionProperty(VizyToolbarTokenDeprecations::class, 'warned');

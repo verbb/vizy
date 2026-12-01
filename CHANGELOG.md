@@ -30,6 +30,7 @@
 - Fixed To Vizy conversions always failing with “The planned field placements have changed” when the CKEditor or Redactor field was also used in a Block Type.
 - Fixed content upgraded from Vizy 3 failing to load when an iframe’s URL started with “//”, had spaces around it, had no “https://” or was missing. Iframes with a URL that isn’t http or https are kept as unsupported content and no longer render.
 - Fixed `vizy/content/fix-vizy-block-field-uids` not finding Blocks in content upgraded from Vizy 3, so it couldn’t repair values keyed by an old field UID. The command now reports values it skips, and never overwrites a value the Block already has.
+- Fixed Vizy 3 editor configs with a “formatting” button but no “formatting” options losing the Formatting dropdown after the upgrade. The dropdown now shows Vizy 3’s default options, in the button’s position in the toolbar.
 
 ## 4.1.1 - 2026-11-30
 

@@ -121,6 +121,14 @@ final class ManualEditorConfigMigrator
             // `craft up` lifts read-only mode while that YAML is pending. Writing the same entry
             // then matches what Craft applies next, so only a config the YAML lacks needs them.
             $incomingId = $this->_findIncomingId($fingerprint);
+            $incomingConfig = null;
+
+            // An environment that upgraded on an earlier Vizy may have converted this config
+            // differently. Its YAML still assigns the config it minted to this field, so use that.
+            if ($incomingId === null) {
+                [$incomingId, $incomingConfig] = $this->_findIncomingFieldConfig($fieldUid);
+            }
+
             $readOnly = Craft::$app->getProjectConfig()->readOnly;
 
             if ($readOnly || ($incomingId === null && !Craft::$app->getConfig()->getGeneral()->allowAdminChanges)) {
@@ -136,7 +144,7 @@ final class ManualEditorConfigMigrator
 
             return [
                 'editorConfig' => $id,
-                'mint' => ['id' => $id, 'config' => $authorable],
+                'mint' => ['id' => $id, 'config' => $incomingConfig ?? $authorable],
                 'fingerprint' => $fingerprint,
                 'diagnostics' => [],
             ];
@@ -213,6 +221,7 @@ final class ManualEditorConfigMigrator
         // Vizy 3 listed quote/code as loose buttons; Vizy 4 owns them only inside Formatting.
         // Collect them here so we do not drop the capability when MEMBER_ONLY strips the button.
         $formattingMembersFromButtons = [];
+        $hasFormattingButton = false;
 
         foreach ($buttons as $button) {
             if (!is_string($button) || $button === '') {
@@ -228,6 +237,20 @@ final class ManualEditorConfigMigrator
             if (preg_match('/^heading([1-6])$/', $id, $m)) {
                 $needsFormatting = true;
                 $headingLevels[] = (int)$m[1];
+
+                continue;
+            }
+
+            // A Formatting button with no options lost its dropdown before 4.2. Give it Vizy 4's
+            // Formatting dropdown in the same position. With options, it converts as it always has,
+            // so configs other environments already minted from it keep matching.
+            if ($id === 'formatting' && !$formatting) {
+                $needsFormatting = true;
+                $hasFormattingButton = true;
+
+                if (!in_array('dropdown:formatting', $toolbar, true)) {
+                    $toolbar[] = 'dropdown:formatting';
+                }
 
                 continue;
             }
@@ -277,15 +300,20 @@ final class ManualEditorConfigMigrator
                 array_unshift($toolbar, 'dropdown:formatting');
             }
 
-            $members = $formatting !== null
-                ? VizyToolbarTokenDeprecations::canonicalizeList(
-                    array_values(array_filter($formatting, 'is_string')),
-                    "manual Editor Config {$context} formatting",
-                )
-                : array_values(array_unique([
-                    'paragraph',
-                    ...array_map(static fn(int $level) => 'heading' . $level, $headingLevels ?: [2, 3, 4]),
-                ]));
+            if ($hasFormattingButton && !$formatting) {
+                // Vizy 3 showed these options when the Formatting button had none configured.
+                $members = ['paragraph', 'codeBlock', 'blockquote', 'heading1', 'heading2', 'heading3', 'heading4', 'heading5', 'heading6'];
+            } else {
+                $members = $formatting !== null
+                    ? VizyToolbarTokenDeprecations::canonicalizeList(
+                        array_values(array_filter($formatting, 'is_string')),
+                        "manual Editor Config {$context} formatting",
+                    )
+                    : array_values(array_unique([
+                        'paragraph',
+                        ...array_map(static fn(int $level) => 'heading' . $level, $headingLevels ?: [2, 3, 4]),
+                    ]));
+            }
 
             // Append button-derived quote/code even when `formatting` was an explicit heading list.
             foreach ($formattingMembersFromButtons as $member) {
@@ -411,6 +439,24 @@ final class ManualEditorConfigMigrator
         }
 
         return null;
+    }
+
+    /**
+     * The editor config the incoming Project Config assigns to this field, and its incoming entry,
+     * when the YAML holds both.
+     */
+    private function _findIncomingFieldConfig(string $fieldUid): array
+    {
+        $projectConfig = Craft::$app->getProjectConfig();
+        $id = $projectConfig->get("fields.{$fieldUid}.settings.editorConfig", true);
+
+        if (!is_string($id) || $id === '') {
+            return [null, null];
+        }
+
+        $config = $projectConfig->get(EditorConfigs::PROJECT_CONFIG_PATH . '.' . $id, true);
+
+        return is_array($config) ? [$id, $config] : [null, null];
     }
 
     private function _mintId(string $fingerprint): string
