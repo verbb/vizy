@@ -63,6 +63,7 @@
 - Fixed the control panel using CPU continuously, and logging a ResizeObserver error every frame, after opening a slideout or Live Preview on a page with a Vizy field.
 - Fixed adding and duplicating Blocks, and Block fields shown by a condition, failing in a control panel served over plain HTTP, such as a local `http://*.test` site. Adding layouts, pasting Word footnotes and adding Block groups in field settings failed there too.
 - Fixed Save and add another on entries with a Vizy field showing “Changes could not be saved” after the entry had saved, and creating empty drafts. Saving these entries also shows Craft’s “Entry saved.” notice again and refreshes other tabs open on the entry.
+- Fixed Vizy recording a content recovery record for every site each time a multi-site entry was saved, which slowed saves and left fewer whole earlier versions to restore.
 
 ## 4.1.1 - 2026-11-30
 
