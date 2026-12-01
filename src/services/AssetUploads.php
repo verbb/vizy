@@ -58,7 +58,9 @@ final class AssetUploads extends Component
     public function defer(ElementInterface $owner, VizyField $field, VizyDocument $document): void
     {
         $key = $this->_scopeKey($owner, $field);
-        $this->registrations[$key] = compact('owner', 'field', 'document');
+        // Later saves of the owner in the same transaction keep the draft it was published from.
+        $sourceDraft = $this->_sourceDraft($owner) ?? ($this->registrations[$key]['sourceDraft'] ?? null);
+        $this->registrations[$key] = compact('owner', 'field', 'document', 'sourceDraft');
         $this->results[$key] = $this->_result('pending', null, 0, [], 'awaitingOwnerTransactionCommit');
     }
 
@@ -112,7 +114,7 @@ final class AssetUploads extends Component
             return $this->results[$this->_scopeKey($owner, $field)];
         }
 
-        $result = $this->_finalizeSnapshot($persistedSnapshot);
+        $result = $this->_finalizeSnapshot($persistedSnapshot, [], $this->_sourceDraft($owner));
         $this->results[$this->_scopeKey($owner, $field)] = $result;
 
         return $result;
@@ -194,7 +196,7 @@ final class AssetUploads extends Component
     // Private Methods
     // =========================================================================
 
-    private function _finalizeSnapshot(VizyDocument $persistedSnapshot, array $preflightErrors = []): array
+    private function _finalizeSnapshot(VizyDocument $persistedSnapshot, array $preflightErrors = [], ?array $sourceDraft = null): array
     {
         $owner = $persistedSnapshot->owner();
         $field = $persistedSnapshot->field();
@@ -244,9 +246,21 @@ final class AssetUploads extends Component
             $reason = $owner->getIsDraft() ? 'draftDeferredUntilCanonicalPublish' : 'livePreviewDeferred';
             $batch->status = 'pending';
             $batch->lastError = $reason;
+
+            if ($owner->getIsDraft()) {
+                // Check temporary upload ownership now, as the user saving the uploads into
+                // the draft. Whoever later publishes it then only needs destination permission.
+                $this->_markAuthorVerified($batch, $this->_viewableTemporaryAssetIds($work));
+            }
+
             $batch->save(false);
 
             return $this->_result('pending', (int)$batch->id, (int)$batch->attempts, [], $reason);
+        }
+
+        // Carry the draft's checked uploads onto the published batch, so retries keep them.
+        if ($sourceDraft && $this->_markAuthorVerified($batch, $this->_draftVerifiedAssetIds($owner, $field, $sourceDraft))) {
+            $batch->save(false);
         }
 
         if ($preflightErrors !== []) {
@@ -372,6 +386,101 @@ final class AssetUploads extends Component
         }
     }
 
+    /**
+     * The temporary uploads in the work that the current user can access. Only a user can
+     * vouch for an upload, so console and queue saves never mark any.
+     */
+    private function _viewableTemporaryAssetIds(array $work): array
+    {
+        $actor = Craft::$app->getUser()->getIdentity();
+
+        if (!$actor) {
+            return [];
+        }
+
+        $assetIds = [];
+
+        foreach ($work as $item) {
+            if (($item['policy']['kind'] ?? null) !== 'field') {
+                continue;
+            }
+
+            $asset = Craft::$app->getAssets()->getAssetById((int)$item['assetId']);
+
+            if (
+                $asset
+                && Craft::$app->getAssets()->createTempAssetQuery()->id($asset->id)->exists()
+                && Craft::$app->getElements()->canView($asset, $actor)
+            ) {
+                $assetIds[] = (int)$asset->id;
+            }
+        }
+
+        return $assetIds;
+    }
+
+    /**
+     * The uploads checked on any save of the draft an owner was published from. Each was
+     * checked as a user who could access it when they saved it into that draft.
+     */
+    private function _draftVerifiedAssetIds(ElementInterface $owner, VizyField $field, array $sourceDraft): array
+    {
+        $workJsons = AssetUploadBatch::find()
+            ->select(['workJson'])
+            ->where([
+                'ownerType' => $owner::class,
+                'ownerId' => $sourceDraft['ownerId'],
+                'fieldUid' => $field->uid,
+            ])
+            ->andWhere($sourceDraft['derivativeKey'] !== null
+                ? ['derivativeKey' => $sourceDraft['derivativeKey']]
+                : ['like', 'derivativeKey', 'draft:%', false])
+            ->column();
+        $assetIds = [];
+
+        foreach ($workJsons as $workJson) {
+            $work = Json::decodeIfJson((string)$workJson);
+
+            foreach (is_array($work) ? $work : [] as $item) {
+                if (!empty($item['authorVerified']) && isset($item['assetId'])) {
+                    $assetIds[(int)$item['assetId']] = (int)$item['assetId'];
+                }
+            }
+        }
+
+        return array_values($assetIds);
+    }
+
+    /**
+     * Flags the batch's work items for the given uploads. Flags are only ever added, and
+     * the work fingerprint doesn't include them. Returns whether anything changed.
+     */
+    private function _markAuthorVerified(AssetUploadBatch $batch, array $assetIds): bool
+    {
+        if ($assetIds === []) {
+            return false;
+        }
+
+        $assetIds = array_flip($assetIds);
+        $work = Json::decode((string)$batch->workJson);
+        $changed = false;
+
+        foreach ($work as &$item) {
+            if (isset($assetIds[(int)$item['assetId']]) && empty($item['authorVerified'])) {
+                $item['authorVerified'] = true;
+                $changed = true;
+            }
+        }
+
+        unset($item);
+
+        if ($changed) {
+            $batch->workJson = Json::encode($work);
+        }
+
+        return $changed;
+    }
+
     private function _addWork(array &$work, int $assetId, ?string $assetUid, array $policy, array $source): void
     {
         $fingerprint = hash('sha256', Json::encode($policy));
@@ -485,8 +594,9 @@ final class AssetUploads extends Component
         $actor = Craft::$app->getUser()->getIdentity();
 
         // Temporary uploads belong to their uploader. Destination permission
-        // alone never authorizes taking another user's pending file.
-        if ($isTemporary && $actor && !Craft::$app->getElements()->canView($asset, $actor)) {
+        // alone never authorizes taking another user's pending file. Uploads in
+        // a published draft were checked as the user who saved them into it.
+        if ($isTemporary && $actor && empty($item['authorVerified']) && !Craft::$app->getElements()->canView($asset, $actor)) {
             throw new RuntimeException('The current actor cannot access this temporary Asset.');
         }
 
@@ -666,7 +776,7 @@ final class AssetUploads extends Component
                     continue;
                 }
 
-                $result = $this->_finalizeSnapshot($registration['document'], $preflightErrors[$key] ?? []);
+                $result = $this->_finalizeSnapshot($registration['document'], $preflightErrors[$key] ?? [], $registration['sourceDraft'] ?? null);
                 $this->results[$key] = $result;
 
                 if ($result['status'] === 'failed') {
@@ -743,6 +853,30 @@ final class AssetUploads extends Component
         }
 
         return $errors;
+    }
+
+    /**
+     * The draft a canonical owner is being published from, if any. Craft applies a draft by
+     * duplicating it over the canonical owner, and publishes an unpublished draft by saving
+     * it again without its draft data, so it keeps its ID.
+     */
+    private function _sourceDraft(ElementInterface $owner): ?array
+    {
+        if ($owner->getIsDraft() || $owner->getIsRevision() || !$owner->id) {
+            return null;
+        }
+
+        $draft = $owner->duplicateOf;
+
+        if ($owner->updatingFromDerivative && $draft?->getIsDraft()) {
+            return ['ownerId' => (int)$draft->id, 'derivativeKey' => 'draft:' . $draft->draftId];
+        }
+
+        if ($owner->firstSave) {
+            return ['ownerId' => (int)$owner->id, 'derivativeKey' => null];
+        }
+
+        return null;
     }
 
     private function _registrationKeysForOwner(ElementInterface $owner): array

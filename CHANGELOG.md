@@ -53,6 +53,7 @@
 - Fixed a save on one site raising a false “This content changed elsewhere” conflict for an editor working on another site, when the Vizy field is translated for each site. Blocks with Matrix rows can still report a conflict from another site’s save.
 - Fixed queue jobs, imports and console commands that save an entry more than once failing with “is not available for this entry or user” or “is not enabled by Editor Config” for blocks or content an earlier save had kept.
 - Fixed Matrix entries duplicated or pasted inside a block losing the values of fields the author can’t see or edit, which Craft’s own Duplicate keeps.
+- Fixed files uploaded into an Assets field in a block staying in the uploader’s temporary uploads, and not showing on the front end, when another user applied the draft they were uploaded in.
 
 ## 4.1.1 - 2026-11-30
 

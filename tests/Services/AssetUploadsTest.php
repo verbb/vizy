@@ -802,3 +802,307 @@ function assetUploadTestActor(\craft\models\Volume $volume, bool $canUpload): \c
     Craft::$app->getUserPermissions()->saveUserPermissions($actor->id, $permissions);
     return $actor;
 }
+
+/**
+ * A non-admin user who can edit the shared test section's entries and drafts, with
+ * Asset access to the given volume. None of these users can view another user's
+ * temporary uploads, which Craft only allows for admins.
+ */
+function draftUploadActor(\craft\models\Volume $volume, bool $canUpload = true): \craft\elements\User
+{
+    Craft::$app->setEdition(CmsEdition::Pro);
+    $suffix = StringHelper::randomString(8);
+    $actor = new \craft\elements\User([
+        'username' => 'draftUpload' . $suffix,
+        'email' => 'draftUpload' . $suffix . '@example.test',
+        'admin' => false,
+        'active' => true,
+        'pending' => false,
+    ]);
+    $actor->newPassword = 'Password1!';
+    expect(Craft::$app->getElements()->saveElement($actor))->toBeTrue();
+
+    // Craft only saves permissions it has registered, and earlier tests can add sites.
+    $permissions = Craft::$app->getUserPermissions();
+
+    foreach (['_allPermissions', '_allPermissionNames'] as $property) {
+        (new ReflectionProperty($permissions, $property))->setValue($permissions, null);
+    }
+
+    $section = VizyFixtureFactory::section();
+    $names = [
+        'accessCp',
+        "viewAssets:$volume->uid",
+        "viewPeerAssets:$volume->uid",
+        "viewEntries:$section->uid",
+        "createEntries:$section->uid",
+        "saveEntries:$section->uid",
+        "viewPeerEntries:$section->uid",
+        "savePeerEntries:$section->uid",
+        "viewPeerEntryDrafts:$section->uid",
+        "savePeerEntryDrafts:$section->uid",
+        ...array_map(static fn($site) => "editSite:$site->uid", Craft::$app->getSites()->getAllSites()),
+    ];
+
+    if ($canUpload) {
+        $names[] = "saveAssets:$volume->uid";
+    }
+
+    $permissions->saveUserPermissions($actor->id, $names);
+
+    return \craft\elements\User::find()->id($actor->id)->one();
+}
+
+/** A temporary upload in the shared spike volume that Craft attributes to the given user. */
+function draftUploadTempAsset(string $name, \craft\elements\User $uploader): \craft\elements\Asset
+{
+    $asset = AssetSpikeFixture::createTempAsset($name, 'upload by ' . $uploader->username);
+    $asset->uploaderId = $uploader->id;
+    expect(Craft::$app->getElements()->saveElement($asset))->toBeTrue();
+
+    return Craft::$app->getAssets()->getAssetById($asset->id);
+}
+
+/**
+ * Runs a step as the given user (or no user) the way each entry point does: a control
+ * panel web request, a console command, or a Craft MCP tool call.
+ */
+function draftUploadAs(string $channel, ?\craft\elements\User $user, callable $step): mixed
+{
+    try {
+        if ($channel === 'control panel') {
+            return \Tests\Support\WebControllerHarness::withWebRequest([], 'elements/save', static function() use ($user, $step) {
+                Craft::$app->getUser()->setIdentity($user);
+
+                return $step();
+            }, false);
+        }
+
+        Craft::$app->getUser()->setIdentity($user);
+
+        if ($channel !== 'MCP') {
+            return $step();
+        }
+
+        $controller = Craft::$app->controller;
+        Craft::$app->controller = new \craft\controllers\McpController('mcp', Craft::$app);
+
+        try {
+            return $step();
+        } finally {
+            Craft::$app->controller = $controller;
+        }
+    } finally {
+        AssetSpikeFixture::ensureAdminUser();
+    }
+}
+
+/** Saves a draft of the owner holding the Asset in a Block, as the given user. */
+function draftUploadSaveDraft(string $channel, array $context, \craft\elements\Entry $canonical, ?\craft\elements\User $author, int $assetId): \craft\elements\Entry
+{
+    $draft = Craft::$app->getDrafts()->createDraft(
+        $canonical,
+        $author?->id ?? AssetSpikeFixture::ensureAdminUser()->id,
+        'Upload draft ' . StringHelper::randomString(4),
+    );
+    syncVizyPickerGroupsOnOwner($draft, $context['field']);
+    $document = assetPlacementDocument([...$context, 'owner' => $draft], $assetId, 'draft-upload-' . StringHelper::randomString(6));
+
+    draftUploadAs($channel, $author, static function() use ($channel, $context, $draft, $document, $author) {
+        if ($channel === 'MCP') {
+            Craft::$app->get('mcp')->getElementAdapterRegistry()->find('entries')
+                ->update($draft, [], [$context['field']->handle => $document->toArray()], $author);
+
+            return;
+        }
+
+        $draft->setFieldValue($context['field']->handle, $document);
+
+        try {
+            expect(Craft::$app->getElements()->saveElement($draft, false, false))->toBeTrue(json_encode($draft->getErrors()));
+        } catch (AssetFinalizationException) {
+        }
+    });
+
+    return \craft\elements\Entry::find()->id($draft->id)->drafts()->provisionalDrafts(null)->siteId($draft->siteId)->status(null)->one();
+}
+
+/** Applies the draft as the given user and returns the upload result for the canonical owner. */
+function draftUploadApply(string $channel, array $context, \craft\elements\Entry $draft, ?\craft\elements\User $publisher): array
+{
+    $canonicalId = $draft->getCanonicalId();
+
+    draftUploadAs($channel, $publisher, static function() use ($channel, $draft) {
+        try {
+            if ($channel === 'MCP') {
+                (new \craft\mcp\CapabilityContainer())->get(\craft\mcp\capabilities\Drafts::class)
+                    ->apply(\craft\elements\Entry::class, $draft->id, siteId: $draft->siteId);
+            } else {
+                Craft::$app->getDrafts()->applyDraft($draft);
+            }
+        } catch (AssetFinalizationException) {
+            // Console requests report failed uploads after the publish commits.
+        }
+    });
+
+    $canonical = \craft\elements\Entry::find()->id($canonicalId)->siteId($draft->siteId)->status(null)->one();
+
+    return Vizy::$plugin->getAssetUploads()->resultForOwner($canonical, $context['field'])
+        ?? ['status' => 'none', 'errors' => []];
+}
+
+function draftUploadSkipWithoutMcp(string $channel): void
+{
+    if ($channel === 'MCP' && !class_exists(\craft\mcp\capabilities\Drafts::class)) {
+        test()->markTestSkipped('Craft’s MCP tools need Craft 5.12 or later.');
+    }
+}
+
+it('finalizes the draft author’s own temporary upload when another user applies the draft', function(string $channel) {
+    draftUploadSkipWithoutMcp($channel);
+    $context = assetUploadTestContext('PeerPublish');
+    $volume = AssetSpikeFixture::volume();
+    $author = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $upload = draftUploadTempAsset('peer-publish.txt', $author);
+
+    expect(Craft::$app->getElements()->canView($upload, $author))->toBeTrue()
+        ->and(Craft::$app->getElements()->canView($upload, $publisher))->toBeFalse();
+
+    $draft = draftUploadSaveDraft($channel, $context, $context['owner'], $author, (int)$upload->id);
+    $draftResult = Vizy::$plugin->getAssetUploads()->statusForOwner($draft, $context['field']);
+    expect($draftResult[0]['status'] ?? null)->toBe('pending');
+
+    $result = draftUploadApply($channel, $context, $draft, $publisher);
+    $reloaded = Craft::$app->getAssets()->getAssetById($upload->id);
+
+    expect($result['status'])->toBe('complete', implode("\n", $result['errors']))
+        ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeFalse()
+        ->and($reloaded->folderPath)->toBe($context['owner']->id . '/')
+        ->and($reloaded->getFs()->read($reloaded->getPath()))->toBe('upload by ' . $author->username);
+})->with(['control panel', 'console', 'MCP']);
+
+it('still refuses another user’s temporary upload placed in a draft', function(string $channel, string $publishedBy) {
+    draftUploadSkipWithoutMcp($channel);
+    $context = assetUploadTestContext('PeerClaim');
+    $volume = AssetSpikeFixture::volume();
+    $uploader = draftUploadActor($volume);
+    $claimant = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $upload = draftUploadTempAsset('peer-claim.txt', $uploader);
+    $originalFolderId = $upload->folderId;
+
+    expect(Craft::$app->getElements()->canView($upload, $claimant))->toBeFalse();
+
+    $draft = draftUploadSaveDraft($channel, $context, $context['owner'], $claimant, (int)$upload->id);
+    $result = draftUploadApply($channel, $context, $draft, $publishedBy === 'claimant' ? $claimant : $publisher);
+    $reloaded = Craft::$app->getAssets()->getAssetById($upload->id);
+
+    expect($result['status'])->toBe('failed')
+        ->and(implode(' ', $result['errors']))->toContain('cannot access this temporary Asset')
+        ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeTrue()
+        ->and($reloaded->folderId)->toBe($originalFolderId);
+})->with(['control panel', 'console', 'MCP'])->with(['claimant', 'another user']);
+
+it('does not treat a draft saved without a user as checking its temporary uploads', function() {
+    $context = assetUploadTestContext('NoUserDraft');
+    $volume = AssetSpikeFixture::volume();
+    $uploader = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $upload = draftUploadTempAsset('no-user-draft.txt', $uploader);
+
+    $draft = draftUploadSaveDraft('console', $context, $context['owner'], null, (int)$upload->id);
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+
+    expect($result['status'])->toBe('failed')
+        ->and(implode(' ', $result['errors']))->toContain('cannot access this temporary Asset')
+        ->and(AssetSpikeFixture::isTempAsset(Craft::$app->getAssets()->getAssetById($upload->id)))->toBeTrue();
+});
+
+it('still requires the publisher’s upload permission for a draft author’s upload, and keeps the check for retries', function() {
+    $context = assetUploadTestContext('PeerPermission');
+    $volume = AssetSpikeFixture::volume();
+    $author = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume, false);
+    $upload = draftUploadTempAsset('peer-permission.txt', $author);
+
+    $draft = draftUploadSaveDraft('control panel', $context, $context['owner'], $author, (int)$upload->id);
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+
+    expect($result['status'])->toBe('failed')
+        ->and(implode(' ', $result['errors']))->toContain('cannot save Assets')
+        ->and(AssetSpikeFixture::isTempAsset(Craft::$app->getAssets()->getAssetById($upload->id)))->toBeTrue();
+
+    // Once the publisher can upload to the volume, retrying the publish's batch finishes it.
+    $permissions = Craft::$app->getUserPermissions();
+    $permissions->saveUserPermissions($publisher->id, [
+        ...$permissions->getPermissionsByUserId($publisher->id),
+        "saveAssets:$volume->uid",
+    ]);
+    $publisher = \craft\elements\User::find()->id($publisher->id)->one();
+    $retry = draftUploadAs('control panel', $publisher, static fn() => Vizy::$plugin->getAssetUploads()->retryBatch($result['batchId']));
+
+    expect($retry['status'])->toBe('complete', implode("\n", $retry['errors']))
+        ->and(AssetSpikeFixture::isTempAsset(Craft::$app->getAssets()->getAssetById($upload->id)))->toBeFalse();
+});
+
+it('finalizes the draft author’s upload after another user edits and applies the draft', function() {
+    $context = assetUploadTestContext('PeerEdit');
+    $volume = AssetSpikeFixture::volume();
+    $author = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $upload = draftUploadTempAsset('peer-edit.txt', $author);
+
+    $draft = draftUploadSaveDraft('control panel', $context, $context['owner'], $author, (int)$upload->id);
+
+    // The publisher adds a paragraph to the draft before applying it.
+    $edited = $draft->getFieldValue($context['field']->handle)->toArray();
+    $edited['content'][] = ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Edited by the publisher']]];
+    draftUploadAs('control panel', $publisher, static function() use ($draft, $context, $edited) {
+        $draft->setFieldValue($context['field']->handle, (new DocumentParser())->parse($edited, $draft, $context['field']));
+        expect(Craft::$app->getElements()->saveElement($draft, false, false))->toBeTrue(json_encode($draft->getErrors()));
+    });
+    $draft = \craft\elements\Entry::find()->id($draft->id)->drafts()->siteId($draft->siteId)->status(null)->one();
+    expect(Vizy::$plugin->getAssetUploads()->statusForOwner($draft, $context['field']))->toHaveCount(2);
+
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+
+    expect($result['status'])->toBe('complete', implode("\n", $result['errors']))
+        ->and(AssetSpikeFixture::isTempAsset(Craft::$app->getAssets()->getAssetById($upload->id)))->toBeFalse();
+});
+
+it('finalizes the author’s upload when another user publishes their new entry draft', function() {
+    $context = assetUploadTestContext('PeerUnpublished');
+    $volume = AssetSpikeFixture::volume();
+    $author = draftUploadActor($volume);
+    $publisher = draftUploadActor($volume);
+    $upload = draftUploadTempAsset('peer-unpublished.txt', $author);
+    $section = VizyFixtureFactory::section();
+    $entry = new \craft\elements\Entry([
+        'sectionId' => $section->id,
+        'typeId' => Craft::$app->getEntries()->getEntryTypesBySectionId($section->id)[0]->id,
+        'siteId' => Craft::$app->getSites()->getPrimarySite()->id,
+        'title' => 'Unpublished upload owner',
+        'slug' => 'unpublished-upload-' . StringHelper::randomString(6),
+    ]);
+    syncVizyPickerGroupsOnOwner($entry, $context['field']);
+
+    $draft = draftUploadAs('control panel', $author, static function() use ($entry, $context, $upload, $author) {
+        $entry->setFieldValue(
+            $context['field']->handle,
+            assetPlacementDocument([...$context, 'owner' => $entry], (int)$upload->id, 'unpublished-upload'),
+        );
+        expect(Craft::$app->getDrafts()->saveElementAsDraft($entry, $author->id, markAsSaved: true))->toBeTrue(json_encode($entry->getErrors()));
+
+        return \craft\elements\Entry::find()->id($entry->id)->drafts()->siteId($entry->siteId)->status(null)->one();
+    });
+    expect($draft->getCanonicalId())->toBe($draft->id)
+        ->and(AssetSpikeFixture::isTempAsset(Craft::$app->getAssets()->getAssetById($upload->id)))->toBeTrue();
+
+    $result = draftUploadApply('control panel', $context, $draft, $publisher);
+    $reloaded = Craft::$app->getAssets()->getAssetById($upload->id);
+
+    expect($result['status'])->toBe('complete', implode("\n", $result['errors']))
+        ->and(AssetSpikeFixture::isTempAsset($reloaded))->toBeFalse()
+        ->and($reloaded->folderPath)->toBe($draft->id . '/');
+});
