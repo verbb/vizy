@@ -1039,15 +1039,20 @@ final class HtmlImportConverter
         $href = trim($element->getAttribute('href'));
 
         // CKEditor and Redactor store element links as Craft reference tags, such as
-        // `{entry:12@1:url||https://…}`. HTMLPurifier would percent-encode one into a broken
-        // relative URL, so keep supported tags as written. `Link::resolveHref()` parses them
-        // when rendering and sanitizes the resulting URL there.
-        if (preg_match('/^\{(?:entry|asset|category):\d+(?:@\d+)?(?::url)?(?:\|\|[^{}]*)?\}(?:[?#][^{}]*)?$/', $href) === 1) {
-            $safe = $href;
-        } elseif (preg_match('/^\{[a-z][a-z0-9_-]*:[^{}]*\}/i', $href) === 1) {
-            $this->_diagnose('unsupportedLinkReference', 'A link to a Craft reference tag the destination field cannot resolve was removed while its text was kept.', $element, ['href' => $href]);
+        // `{entry:12@1:url||https://…}` or Commerce's `{product:…}`. HTMLPurifier would
+        // percent-encode one into a broken relative URL, so keep them as written for
+        // `Link::resolveHref()`, which sanitizes what it renders. It resolves entry, asset and
+        // category `:url` tags. Other tags render sanitized, exactly as their encoded form did
+        // before, and are kept so later support for them works on imported content.
+        $isRefTag = preg_match('/^\{[\w\\\\]+:[^@:}|]+(?:@[^:}|]+)?(?::[^}| ]+)?(?: *\|\| *[^}]+)?\}(?:[?#][^{}]*)?$/', $href) === 1;
+        $resolvesAsUrl = preg_match('/^\{(?:entry|asset|category):\d+(?:@\d+)?(?::url)?(?:\|\|[^{}]*)?\}(?:[?#][^{}]*)?$/', $href) === 1;
 
-            return $this->_convertInlineChildren($element, $marks, $depth);
+        // Any other tag `Link::resolveHref()` would parse, such as `{entry:12:title}`, keeps its
+        // sanitized form, since rendering it would put that attribute's value in the href.
+        $resolvesAsOther = preg_match('/(?:#|%23|\{)(?:entry|asset|category):\d+/', $href) === 1;
+
+        if ($resolvesAsUrl || ($isRefTag && !$resolvesAsOther)) {
+            $safe = $href;
         } else {
             $safe = $href === '' ? null : SafeHtml::sanitizeUri($href, SafeHtml::LINK_SCHEMES);
         }

@@ -383,17 +383,33 @@ it('keeps CKEditor and Redactor reference tag links resolvable', function() {
         ->and($rendered)->not->toContain('%7B');
 });
 
-it('reports reference tag links the destination field cannot resolve', function() {
-    $result = Vizy::$plugin->getHtmlImporter()->convert(
-        '<p><a href="{user:1:email}">Author</a> <a href="{entry:about-us:url||https://example.com/about}">About</a></p>',
-        VizyFixtureFactory::vizyField(),
-    );
-    $nodes = $result->document()->content()->nodes()[0]['content'];
+it('keeps other reference tag links as written and renders them as before', function(string $href, string $stored) {
+    $field = VizyFixtureFactory::vizyField();
+    $result = Vizy::$plugin->getHtmlImporter()->convert('<p><a href="' . $href . '">Linked</a></p>', $field, new HtmlImportOptions(strict: true));
+    $attrs = $result->document()->content()->nodes()[0]['content'][0]['marks'][0]['attrs'];
 
-    expect($result->isLossless())->toBeFalse()
-        ->and(array_column($result->diagnostics(), 'code'))->toBe(['unsupportedLinkReference', 'unsupportedLinkReference'])
-        ->and(array_filter(array_column($nodes, 'marks')))->toBe([])
-        ->and(Vizy::$plugin->getContentText()->project($result->document(), 1000))->toContain('Author', 'About');
+    // 4.1.1 stored the sanitised href and resolved that when rendering.
+    $before = \verbb\vizy\marks\Link::resolveHref(['type' => 'url', 'value' => \verbb\vizy\helpers\SafeHtml::sanitizeUri($href, \verbb\vizy\helpers\SafeHtml::LINK_SCHEMES)]);
+
+    expect($result->diagnostics())->toBe([])
+        ->and($attrs['type'])->toBe('url')
+        ->and($attrs['value'])->toBe($stored === 'raw' ? $href : $before)
+        ->and(\verbb\vizy\marks\Link::resolveHref($attrs))->toBe($before)
+        ->and((string)$result->document()->render())->toContain('href="' . \craft\helpers\Html::encode($before) . '"');
+})->with([
+    'Commerce product' => ['{product:12@1:url||https://example.com/shop/product}', 'raw'],
+    'Commerce variant' => ['{variant:34:url||https://example.com/shop/variant}', 'raw'],
+    'user email' => ['{user:1:email}', 'raw'],
+    'entry slug' => ['{entry:about-us:url||https://example.com/about}', 'raw'],
+    'entry attribute other than url' => ['{entry:12:title}', 'sanitised'],
+]);
+
+it('still resolves category reference tag links', function() {
+    $href = '{category:999999999@1:url||https://example.com/category}';
+    $result = Vizy::$plugin->getHtmlImporter()->convert('<p><a href="' . $href . '">Category</a></p>', VizyFixtureFactory::vizyField(), new HtmlImportOptions(strict: true));
+
+    expect($result->document()->content()->nodes()[0]['content'][0]['marks'][0]['attrs']['value'])->toBe($href)
+        ->and((string)$result->document()->render())->toContain('href="https://example.com/category"');
 });
 
 function htmlImporterDetailsConverter(): Closure
