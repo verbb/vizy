@@ -20,7 +20,7 @@ final class RenderContext
     // Static Methods
     // =========================================================================
 
-    public static function fromDocument(VizyDocument $document): self
+    public static function fromDocument(VizyDocument $document, bool $portable = false): self
     {
         $field = $document->field();
         $owner = $document->owner();
@@ -30,6 +30,7 @@ final class RenderContext
             field: $field,
             owner: $owner,
             siteId: $document->siteId() ?? $owner?->siteId,
+            portable: $portable,
         );
     }
 
@@ -55,6 +56,8 @@ final class RenderContext
         public readonly ?FieldInterface $field = null,
         public readonly ?ElementInterface $owner = null,
         public readonly ?int $siteId = null,
+        // Portable HTML is stored outside Vizy, such as when copying to CKEditor, rather than served.
+        public readonly bool $portable = false,
     ) {
     }
 

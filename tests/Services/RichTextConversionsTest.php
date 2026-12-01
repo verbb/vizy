@@ -366,6 +366,52 @@ namespace {
             ->toBe("Vizy is great[1]. More text[2].\n1. See the docs.\n2. Second note here.");
     });
 
+    it('copies the final image transform URL rather than the temporary one', function() {
+        Tests\Support\Fixtures\AssetSpikeFixture::ensureAdminUser();
+        $suffix = StringHelper::randomString(8);
+        $root = sys_get_temp_dir() . '/vizy-portable-images/' . $suffix;
+        FileHelper::createDirectory($root);
+        $fs = new craft\fs\Local([
+            'name' => 'Portable photos ' . $suffix, 'handle' => 'portablePhotos' . $suffix,
+            'path' => $root, 'hasUrls' => true, 'url' => 'https://example.test/portable/',
+        ]);
+        expect(Craft::$app->getFs()->saveFilesystem($fs))->toBeTrue();
+        $volume = new craft\models\Volume([
+            'name' => 'Portable photos ' . $suffix, 'handle' => 'portablePhotos' . $suffix,
+            'fsHandle' => $fs->handle,
+        ]);
+        expect(Craft::$app->getVolumes()->saveVolume($volume))->toBeTrue();
+
+        // Craft only transforms manipulable images, so this needs a real PNG.
+        $temp = Craft::$app->getPath()->getTempPath() . '/' . $suffix . '.png';
+        file_put_contents($temp, base64_decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII='));
+        $asset = new craft\elements\Asset([
+            'tempFilePath' => $temp, 'filename' => $suffix . '.png',
+            'newFolderId' => Craft::$app->getAssets()->getRootFolderByVolumeId($volume->id)->id,
+            'scenario' => craft\elements\Asset::SCENARIO_CREATE,
+        ]);
+        expect(Craft::$app->getElements()->saveElement($asset))->toBeTrue();
+        $transform = new craft\models\ImageTransform(['name' => 'Portable ' . $suffix, 'handle' => 'portable' . $suffix, 'width' => 10, 'height' => 10]);
+        expect(Craft::$app->getImageTransforms()->saveTransform($transform))->toBeTrue();
+        $transform = Craft::$app->getImageTransforms()->getTransformByHandle($transform->handle);
+        $field = new VizyField(['name' => 'Portable images', 'handle' => 'portableImages' . $suffix, 'defaultTransform' => $transform->uid]);
+        $document = (new verbb\vizy\document\DocumentParser())->parse([
+            'type' => 'doc',
+            'attrs' => ['schemaVersion' => verbb\vizy\document\VizyDocument::CURRENT_SCHEMA_VERSION],
+            'content' => [['type' => 'image', 'attrs' => ['assetUid' => $asset->uid]]],
+        ], null, $field);
+
+        // A page render may still use Craft's temporary URL, which generates the transform on request.
+        expect((string)$document->render())->toContain('generate-transform');
+
+        $portable = Vizy::$plugin->getRenderer()->renderPortableDocument($document);
+        $finalUrl = $asset->getUrl($transform->handle);
+
+        expect($portable)->not->toContain('generate-transform')
+            ->and($finalUrl)->toStartWith('https://example.test/portable/')
+            ->and($portable)->toContain('src="' . $finalUrl . '"');
+    });
+
     it('includes soft-deleted owners in outbound analysis', function() {
         $fixture = outboundVizyConversionFixture('<p>Retained trashed content.</p>');
         expect(Craft::$app->getElements()->deleteElement($fixture['owner']))->toBeTrue();

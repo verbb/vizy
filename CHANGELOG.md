@@ -24,6 +24,7 @@
 - Fixed unlisted Vimeo videos in Media Embeds not playing, because their private link hash was dropped. YouTube embeds now also keep their start time and playlist.
 - Fixed entry revisions, and entries viewed by users who can’t edit them, failing to load in the control panel when a block’s Block Type template didn’t exist.
 - Fixed copies from Vizy to Plain Text running table cells together and splicing each footnote into its sentence. Table cells are now separated with “|”, and footnotes are numbered and listed at the end.
+- Fixed copies from Vizy to CKEditor or Redactor storing Craft’s temporary image transform URL for images using a transform, which stopped working once the transform index was cleared. Copies now generate the transform and store its final URL.
 
 ## 4.1.1 - 2026-11-30
 

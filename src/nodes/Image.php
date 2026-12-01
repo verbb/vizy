@@ -99,7 +99,11 @@ class Image extends Node
 
         if ((!is_string($src) || $src === '') && $asset) {
             $transformArg = is_string($transform) && $transform !== '' ? $transform : null;
-            $attrs['src'] = (string)($asset->getUrl($transformArg) ?: '');
+
+            // Stored portable HTML needs the transform's final URL. Craft's temporary
+            // generate-transform URL stops working once its transform index row is cleared.
+            $immediately = $ctx->portable && $transformArg !== null ? true : null;
+            $attrs['src'] = (string)($asset->getUrl($transformArg, $immediately) ?: '');
         }
 
         $src = $attrs['src'] ?? '';

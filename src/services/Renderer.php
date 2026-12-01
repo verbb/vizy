@@ -54,7 +54,7 @@ final class Renderer extends Component
             $document,
             ['portable' => true],
             $document->content()->path(),
-            RenderContext::fromDocument($document),
+            RenderContext::fromDocument($document, true),
         );
     }
 
