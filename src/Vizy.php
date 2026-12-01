@@ -6,6 +6,7 @@ use verbb\vizy\base\Routes;
 use verbb\vizy\elements\Block as BlockElement;
 use verbb\vizy\elements\MatrixAnchor;
 use verbb\vizy\fields\VizyField;
+use verbb\vizy\gql\GqlElementAccess;
 use verbb\vizy\gql\types\ArrayType;
 use verbb\vizy\gql\types\VizyDocumentType;
 use verbb\vizy\integrations\feedme\fields\Vizy as FeedMeVizyField;
@@ -135,6 +136,10 @@ class Vizy extends Plugin
             $event->types[] = \verbb\vizy\gql\interfaces\VizyMarkInterface::class;
             $event->types[] = \verbb\vizy\gql\interfaces\VizyBlockInterface::class;
         });
+
+        // Share link and image lookups across one query's resolvers.
+        Event::on(Gql::class, Gql::EVENT_BEFORE_EXECUTE_GQL_QUERY, [GqlElementAccess::class, 'beginQuery']);
+        Event::on(Gql::class, Gql::EVENT_AFTER_EXECUTE_GQL_QUERY, [GqlElementAccess::class, 'endQuery']);
     }
 
     private function _registerEventHandlers(): void

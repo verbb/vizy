@@ -8,7 +8,9 @@ use craft\elements\Category;
 use craft\elements\Entry;
 use craft\elements\User;
 use craft\helpers\Gql as GqlHelper;
+use craft\services\Elements;
 
+use yii\base\Event;
 use yii\base\InvalidConfigException;
 
 /**
@@ -29,15 +31,58 @@ final class GqlElementAccess
             return null;
         }
 
+        // Repeated links and images share one lookup within a GraphQL query. The
+        // memo holds the result after the scope and permission checks below, keyed
+        // by the schema they ran against and the site the lookup resolved to. A null
+        // site means the request's current site, which is fixed during a query.
+        $key = self::_schemaKey() . '|' . $elementType . '|' . $uid . '|' . ($siteId ?? '');
+
+        if (self::$_lookups !== null && array_key_exists($key, self::$_lookups)) {
+            return self::$_lookups[$key];
+        }
+
         // Use public-query defaults; the Elements service explicitly includes
         // disabled elements, drafts, and revisions in its UID lookup.
         $element = $elementType::find()->uid($uid)->siteId($siteId)->one();
+        $result = $element instanceof $elementType && self::allowsElement($element) ? $element : null;
 
-        if (!$element instanceof $elementType) {
-            return null;
+        if (self::$_lookups !== null) {
+            self::$_lookups[$key] = $result;
         }
 
-        return self::allowsElement($element) ? $element : null;
+        return $result;
+    }
+
+    /**
+     * Starts memoizing lookups for one GraphQL query. Each query starts empty, so
+     * lookups never carry over to a later query. While it runs, saving or deleting
+     * any element (such as a mutation field earlier in the same operation) empties
+     * the memo, so later fields look their targets up again.
+     */
+    public static function beginQuery(): void
+    {
+        self::$_lookups = [];
+
+        // Off first, so a query that never reached endQuery() doesn't leave a second copy.
+        Event::off(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [self::class, 'clearLookups']);
+        Event::off(Elements::class, Elements::EVENT_AFTER_DELETE_ELEMENT, [self::class, 'clearLookups']);
+        Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [self::class, 'clearLookups']);
+        Event::on(Elements::class, Elements::EVENT_AFTER_DELETE_ELEMENT, [self::class, 'clearLookups']);
+    }
+
+    public static function endQuery(): void
+    {
+        self::$_lookups = null;
+
+        Event::off(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, [self::class, 'clearLookups']);
+        Event::off(Elements::class, Elements::EVENT_AFTER_DELETE_ELEMENT, [self::class, 'clearLookups']);
+    }
+
+    public static function clearLookups(): void
+    {
+        if (self::$_lookups !== null) {
+            self::$_lookups = [];
+        }
     }
 
     public static function assetByUid(string $uid, ?int $siteId = null): ?Asset
@@ -145,8 +190,27 @@ final class GqlElementAccess
     }
 
 
+    // Properties
+    // =========================================================================
+
+    private static ?array $_lookups = null;
+
+
     // Private Methods
     // =========================================================================
+
+    private static function _schemaKey(): string
+    {
+        try {
+            $schema = Craft::$app->getGql()->getActiveSchema();
+        } catch (\Throwable) {
+            return '';
+        }
+
+        // Saved and user-bound schemas have a UID. Fall back to the ID, then to the
+        // object itself for schemas built in code.
+        return $schema->uid ?? (isset($schema->id) ? 'id:' . $schema->id : 'object:' . spl_object_id($schema));
+    }
 
     private static function _schemaUser(): ?User
     {
