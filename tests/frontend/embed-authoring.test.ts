@@ -96,6 +96,22 @@ describe('media provider resolution', () => {
         expect(resolved?.html).toContain(iframeUrl);
     });
 
+    it.each([
+        ['https://vimeo.com/123456789/abcdef1234', 'https://player.vimeo.com/video/123456789?h=abcdef1234'],
+        ['https://player.vimeo.com/video/123456789?h=abcdef1234', 'https://player.vimeo.com/video/123456789?h=abcdef1234'],
+        ['https://vimeo.com/123456789?share=copy&h=abcdef1234', 'https://player.vimeo.com/video/123456789?h=abcdef1234'],
+        ['https://vimeo.com/123456789?h=not-a-hash', 'https://player.vimeo.com/video/123456789'],
+        ['https://www.youtube.com/watch?v=abcdefghijk&t=1m30s&list=PLabc_123-x', 'https://www.youtube.com/embed/abcdefghijk?start=90&list=PLabc_123-x'],
+        ['https://youtu.be/abcdefghijk?t=45&si=tracking', 'https://www.youtube.com/embed/abcdefghijk?start=45'],
+        ['https://www.youtube.com/embed/abcdefghijk?start=30', 'https://www.youtube.com/embed/abcdefghijk?start=30'],
+        ['https://www.youtube.com/watch?v=abcdefghijk&t=soon&list=<bad>', 'https://www.youtube.com/embed/abcdefghijk'],
+    ])('keeps the private hash, start time and playlist for %s', (url, iframeUrl) => {
+        const frame = document.createElement('div');
+        frame.innerHTML = resolveMediaEmbed(url)?.html ?? '';
+
+        expect(frame.querySelector('iframe')?.getAttribute('src')).toBe(iframeUrl);
+    });
+
     it('keeps Twitter and other unknown providers as URL-only embeds', () => {
         expect(resolveMediaEmbed('x.com/verbb/status/123')).toMatchObject({
             provider: 'unknown',

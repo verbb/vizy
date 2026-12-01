@@ -479,6 +479,41 @@ it('allows Media Embed output to be customised through its rendered-node event',
     }
 });
 
+it('keeps the Vimeo private hash and YouTube start time and playlist in rebuilt players', function() {
+    $src = static function(string $url): ?string {
+        $html = \verbb\vizy\helpers\MediaEmbedHtml::resolve($url)['html'] ?? '';
+
+        return preg_match('/<iframe src="([^"]+)"/', $html, $m) ? html_entity_decode($m[1]) : null;
+    };
+
+    expect($src('https://vimeo.com/123456789/abcdef1234'))->toBe('https://player.vimeo.com/video/123456789?h=abcdef1234')
+        ->and($src('https://player.vimeo.com/video/123456789?h=abcdef1234'))->toBe('https://player.vimeo.com/video/123456789?h=abcdef1234')
+        ->and($src('https://vimeo.com/123456789?share=copy&h=abcdef1234'))->toBe('https://player.vimeo.com/video/123456789?h=abcdef1234')
+        ->and($src('https://vimeo.com/123456789?h=not-a-hash'))->toBe('https://player.vimeo.com/video/123456789')
+        ->and($src('https://vimeo.com/123456789'))->toBe('https://player.vimeo.com/video/123456789')
+        ->and($src('https://www.youtube.com/watch?v=abcdefghijk&t=1m30s&list=PLabc_123-x'))->toBe('https://www.youtube.com/embed/abcdefghijk?start=90&list=PLabc_123-x')
+        ->and($src('https://youtu.be/abcdefghijk?t=45&si=tracking'))->toBe('https://www.youtube.com/embed/abcdefghijk?start=45')
+        ->and($src('https://www.youtube.com/embed/abcdefghijk?start=30'))->toBe('https://www.youtube.com/embed/abcdefghijk?start=30')
+        ->and($src('https://www.youtube.com/watch?v=abcdefghijk&t=soon&list=<bad>'))->toBe('https://www.youtube.com/embed/abcdefghijk')
+        ->and($src('https://www.youtube.com/watch?v=abcdefghijk'))->toBe('https://www.youtube.com/embed/abcdefghijk');
+
+    // Upgraded Vizy 3 embeds keep the share URL, so the rebuilt player keeps its hash too.
+    Vizy::$plugin->getExtensions()->reset();
+    $document = (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [[
+            'type' => 'mediaEmbed',
+            'attrs' => [
+                'url' => 'https://vimeo.com/123456789/abcdef1234',
+                'data' => ['html' => '<iframe src="https://player.vimeo.com/video/123456789?h=abcdef1234&app_id=122963"></iframe>'],
+            ],
+        ]],
+    ], new Entry(['title' => 'Owner']), new VizyField(['name' => 'Body', 'handle' => 'body']));
+
+    expect((string)$document->render())->toContain('src="https://player.vimeo.com/video/123456789?h=abcdef1234"');
+});
+
 it('renders Block Type templates when an explicit blockTemplates map is provided', function() {
     Vizy::$plugin->getExtensions()->reset();
 

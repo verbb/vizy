@@ -17,6 +17,7 @@
 - Fixed GraphQL queries running a database query for every link and image in Vizy content, instead of once for each linked element.
 - Fixed links and formatting being split around emoji and line breaks on the front end, and links made of only an emoji not rendering. A link that spans an emoji or a line break now renders as one link, as it shows in the editor. GraphQL `html` for these nodes now includes the link or formatting tags.
 - Fixed SMS links not rendering on the front end or in GraphQL, including SMS links upgraded from Vizy 3. HTML imports and To Vizy conversions now keep SMS links instead of dropping them.
+- Fixed unlisted Vimeo videos in Media Embeds not playing, because their private link hash was dropped. YouTube embeds now also keep their start time and playlist.
 
 ## 4.1.1 - 2026-11-30
 
