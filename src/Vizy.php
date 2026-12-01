@@ -164,6 +164,10 @@ class Vizy extends Plugin
         // before it. Cleared once the outermost transaction commits, so a
         // rolled-back apply keeps its cache.
         Event::on(Drafts::class, Drafts::EVENT_AFTER_APPLY_DRAFT, fn() => $this->getContentBaselines()->clearAfterCommit());
+        // A long-running process, such as a queue worker or an import, can save
+        // the same owner again. Its next save must read the content this one
+        // committed, not the baseline cached before it.
+        Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, fn() => $this->getContentBaselines()->clearAfterCommit());
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [\verbb\vizy\helpers\ConflictResponse::class, 'beforeSend']);
         $db = Craft::$app->getDb();
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionCommit']);
