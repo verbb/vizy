@@ -1,4 +1,4 @@
-import { Node, type AnyExtension } from '@tiptap/core';
+import { Node, mergeAttributes, type AnyExtension } from '@tiptap/core';
 import { Placeholder } from '@tiptap/extensions/placeholder';
 import Blockquote from '@tiptap/extension-blockquote';
 import Bold from '@tiptap/extension-bold';
@@ -109,6 +109,20 @@ function headingLevels(manifest?: EditorManifest): Array<1 | 2 | 3 | 4 | 5 | 6> 
     return levels.length ? levels : ALL_HEADING_LEVELS;
 }
 
+/**
+ * Heading draws a stored heading at its own level, even one the Editor Config no longer
+ * allows. TipTap's Heading would draw it at the first allowed level, so the CP showed an H1
+ * as an H2 while the site rendered an H1. The allowed levels still decide what the author
+ * can apply or paste.
+ */
+const StoredLevelHeading = Heading.extend({
+    renderHTML({ node, HTMLAttributes }) {
+        const level = ALL_HEADING_LEVELS.includes(node.attrs.level) ? node.attrs.level : this.options.levels[0];
+
+        return [`h${level}`, mergeAttributes(this.options.HTMLAttributes, HTMLAttributes), 0];
+    },
+});
+
 export const TRUSTED_MODULES: Readonly<Record<string, TrustedModuleFactory>> = Object.freeze(
     {
         'vizy/core/node/doc': () => CanonicalDocument,
@@ -124,7 +138,7 @@ export const TRUSTED_MODULES: Readonly<Record<string, TrustedModuleFactory>> = O
         // Configured, not stock. The levels are a schema decision — TipTap builds Heading's
         // parse rules from this list, so an `<h1>` pasted into a config that disallows H1
         // arrives as a paragraph instead of as a heading nobody offered a button for.
-        'vizy/core/node/heading': (context) => Heading.configure({
+        'vizy/core/node/heading': (context) => StoredLevelHeading.configure({
             levels: headingLevels(context?.manifest),
         }),
         'vizy/core/node/blockquote': () => Blockquote,

@@ -253,14 +253,16 @@ final class EditorManifests extends Component
                     continue;
                 }
 
-                // A heading at a level this config does not allow, judged exactly as a
-                // disallowed node is — including the trusted-baseline allowance, so tightening
-                // the levels never invalidates a document that already contained one. It is
-                // still a heading, so the walk carries on into its content either way.
+                // A heading at a level this config does not allow. The trusted baseline allows
+                // as many headings at that level as it had, keyed on the level rather than the
+                // whole node, so tightening the levels never invalidates a document that already
+                // contained one and editing its text keeps it at its level. A further heading at
+                // the level is new and refused. It is still a heading, so the walk carries on
+                // into its content either way.
                 $level = $this->_headingLevel($node);
 
                 if ($level !== null && !in_array($level, $allowedLevels, true)) {
-                    $key = "level:{$level}:{$nodeBlockUid}:{$identity}";
+                    $key = "level:{$level}:{$nodeBlockUid}";
 
                     if (($used[$key] ?? 0) >= ($trusted[$key] ?? 0)) {
                         $violations[] = [
@@ -689,7 +691,7 @@ final class EditorManifests extends Component
                 $level = $this->_headingLevel($node);
 
                 if ($level !== null && !in_array($level, $allowedLevels, true)) {
-                    $key = "level:{$level}:{$nodeBlockUid}:{$identity}";
+                    $key = "level:{$level}:{$nodeBlockUid}";
                     $inventory[$key] = ($inventory[$key] ?? 0) + 1;
                 }
 

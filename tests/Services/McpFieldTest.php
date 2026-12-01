@@ -994,3 +994,45 @@ it('saves a line break inside a link to a trashed entry over MCP and refuses a n
         $paragraph([['type' => 'text', 'text' => 'Copied report', 'marks' => [$link]]]),
     ])))->toThrow(ToolCallException::class, 'unavailable for this field or user');
 });
+
+it('saves an edit to a heading at a level the Editor Config no longer allows over MCP and refuses a new one', function() {
+    mcpSkipBeforeCraft512();
+    $configs = Vizy::$plugin->getEditorConfigs();
+    $id = 'mcplevels' . strtolower(StringHelper::randomString(8));
+    $config = fn(array $levels) => [
+        'label' => 'MCP levels',
+        'capabilities' => ['nodes' => ['paragraph', 'heading'], 'marks' => []],
+        'headings' => ['levels' => $levels],
+    ];
+    $configs->saveConfig($id, $config([1, 2, 3]));
+    Vizy::$plugin->getEditorManifests()->invalidate();
+    $field = mcpSavedField(new VizyField([
+        'name' => 'MCP Levels',
+        'handle' => 'mcpLevels' . StringHelper::randomString(5),
+        'editorConfig' => $id,
+    ]));
+    $site = VizyFixtureFactory::ensureSites(1)[0];
+    $section = VizyFixtureFactory::multisiteSection($field, 1, [$site]);
+    $heading = static fn(string $text) => ['type' => 'heading', 'attrs' => ['level' => 1], 'content' => [['type' => 'text', 'text' => $text]]];
+    $document = static fn(array $content) => ['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => $content];
+    $f = [
+        'field' => $field,
+        'owner' => VizyFixtureFactory::entryOnSite($section, $field, $site, 'MCP grandfathered heading', Json::encode($document([$heading('Welcom')]))),
+    ];
+    $configs->saveConfig($id, $config([2, 3]));
+    Vizy::$plugin->getEditorManifests()->invalidate();
+
+    try {
+        $saved = mcpUpdate($f, AssetSpikeFixture::ensureAdminUser(), $document([$heading('Welcome')]));
+        expect($saved->getFieldValue($field->handle)->toArray()['content'][0])->toMatchArray([
+            'attrs' => ['level' => 1],
+            'content' => [['type' => 'text', 'text' => 'Welcome']],
+        ]);
+
+        expect(fn() => mcpUpdate($f, AssetSpikeFixture::ensureAdminUser(), $document([$heading('Welcome'), $heading('Another')])))
+            ->toThrow(ToolCallException::class, 'New or changed node heading1 is not enabled by Editor Config');
+    } finally {
+        $configs->removeConfig($id);
+        Vizy::$plugin->getEditorManifests()->invalidate();
+    }
+});

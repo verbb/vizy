@@ -42,6 +42,7 @@
 - Fixed copying or cutting and pasting text in a Vizy field losing links to entries, assets and categories, images, and the “Open in new window” setting on links. Pasted content now follows the field’s Editor Config, as pasted HTML does.
 - Fixed footnotes that start with a quote, list, heading or code block becoming uneditable and rendering invalid HTML once saved. Content already affected becomes editable again.
 - Fixed CKEditor and Redactor conversions and Feed Me imports turning lists into uneditable content when a list item started with a heading, code block, quote or nested list.
+- Fixed headings at a level removed from a field’s Editor Config showing at a different level in the control panel, and edits to them failing to save.
 
 ## 4.1.1 - 2026-11-30
 
