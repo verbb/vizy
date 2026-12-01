@@ -24,6 +24,7 @@ use yii\base\Event;
 
 use RuntimeException;
 use Throwable;
+use WeakMap;
 
 /**
  * Immutable storage snapshots. Nested values, relations and ownership are copied
@@ -38,6 +39,7 @@ final class ContentRecovery extends Component
 
     private bool $_restoring = false;
     private array $_applyingDraftIds = [];
+    private ?WeakMap $_capturedSaves = null;
 
 
     // Public Methods
@@ -93,6 +95,48 @@ final class ContentRecovery extends Component
         }
 
         return $id;
+    }
+
+    /**
+     * Capture once per owner save, before its first site is written. That snapshot holds
+     * every site's prior content, and a capture on each propagated site save would only
+     * add a half-written mix. When Craft propagates without saving the source element,
+     * as `Elements::propagateElement()` does, the first propagated site save captures.
+     */
+    public function captureSave(ElementInterface $element, VizyField $field): void
+    {
+        $this->_capturedSaves ??= new WeakMap();
+        $source = $element->propagating ? $element->propagatingFrom : $element;
+        $key = FieldPlacements::uid($element, $field) ?? $field->uid;
+
+        if ($element->propagating && $source && isset($this->_capturedSaves[$source][$key])) {
+            return;
+        }
+
+        $this->capture($element, $field);
+
+        if ($source) {
+            $captured = $this->_capturedSaves[$source] ?? [];
+            $captured[$key] = true;
+            $this->_capturedSaves[$source] = $captured;
+        }
+    }
+
+    /** Craft has written every site of this save, so the next one captures again. */
+    public function endSave(ElementInterface $element, VizyField $field): void
+    {
+        if ($this->_capturedSaves === null || !isset($this->_capturedSaves[$element])) {
+            return;
+        }
+
+        $captured = $this->_capturedSaves[$element];
+        unset($captured[FieldPlacements::uid($element, $field) ?? $field->uid]);
+
+        if ($captured === []) {
+            unset($this->_capturedSaves[$element]);
+        } else {
+            $this->_capturedSaves[$element] = $captured;
+        }
     }
 
     public function captureUpgrade(array $fieldUids): void

@@ -61,35 +61,36 @@ function recoveryPropagationRows(int $ownerId): array
         ->all();
 }
 
+function recoveryPropagationFirstText(mixed $value): ?string
+{
+    if (is_string($value) && str_starts_with(ltrim($value), '{')) {
+        $value = Json::decode($value);
+    }
+
+    if (!is_array($value)) {
+        return null;
+    }
+
+    if (($value['type'] ?? null) === 'text' && is_string($value['text'] ?? null)) {
+        return $value['text'];
+    }
+
+    foreach ($value as $child) {
+        if (($text = recoveryPropagationFirstText($child)) !== null) {
+            return $text;
+        }
+    }
+
+    return null;
+}
+
 /** The first text node of each recorded site, keyed by site ID. */
 function recoveryPropagationTexts(array $row): array
 {
-    $firstText = function(mixed $value) use (&$firstText): ?string {
-        if (is_string($value) && str_starts_with(ltrim($value), '{')) {
-            $value = Json::decode($value);
-        }
-
-        if (!is_array($value)) {
-            return null;
-        }
-
-        if (($value['type'] ?? null) === 'text' && is_string($value['text'] ?? null)) {
-            return $value['text'];
-        }
-
-        foreach ($value as $child) {
-            if (($text = $firstText($child)) !== null) {
-                return $text;
-            }
-        }
-
-        return null;
-    };
-
     $texts = [];
 
     foreach (Json::decode($row['snapshotJson'])['sites'] as $site) {
-        $texts[(int)$site['siteId']] = $firstText($site['value']);
+        $texts[(int)$site['siteId']] = recoveryPropagationFirstText($site['value']);
     }
 
     ksort($texts);
@@ -97,41 +98,112 @@ function recoveryPropagationTexts(array $row): array
     return $texts;
 }
 
-function recoveryPropagationSave(array $schema, int $entryId, int $siteId, string $text): void
+/** The first text node each site stores now, keyed by site ID. */
+function recoveryPropagationCurrent(array $schema, int $entryId): array
+{
+    $texts = [];
+
+    foreach ($schema['sites'] as $site) {
+        $entry = Entry::find()->id($entryId)->siteId($site->id)->status(null)->one();
+        $texts[(int)$site->id] = recoveryPropagationFirstText($entry->getFieldValue($schema['field']->handle)->toArray());
+    }
+
+    return $texts;
+}
+
+function recoveryPropagationSave(array $schema, int $entryId, int $siteId, string $text, bool $propagate = true): void
 {
     $entry = Entry::find()->id($entryId)->siteId($siteId)->status(null)->one();
     $entry->setFieldValue($schema['field']->handle, VizyFixtureFactory::paragraphDocument($text));
-    expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue();
+    expect(Craft::$app->getElements()->saveElement($entry, true, $propagate))->toBeTrue();
 }
 
-it('captures one whole prior state when a multi-site owner is saved', function(string $method, int $savedSiteIndex) {
-    $schema = recoveryPropagationSchema($method);
+/** An entry whose two sites hold different content, and the ID of its last recovery row. */
+function recoveryPropagationEntry(array $schema, string $title): array
+{
     [$siteA, $siteB] = $schema['sites'];
     $entry = VizyFixtureFactory::entryOnSite(
         $schema['section'],
         $schema['field'],
         $siteA,
-        'Recovery propagation',
-        VizyFixtureFactory::paragraphDocument('Original'),
+        $title,
+        VizyFixtureFactory::paragraphDocument('Original A'),
     );
 
     // A new owner has no prior state, so its propagated site saves capture nothing.
     expect(recoveryPropagationRows($entry->id))->toBe([]);
 
-    recoveryPropagationSave($schema, $entry->id, $schema['sites'][$savedSiteIndex]->id, 'Changed');
-    $rows = recoveryPropagationRows($entry->id);
+    recoveryPropagationSave($schema, $entry->id, $siteB->id, 'Original B', false);
+    expect(recoveryPropagationCurrent($schema, $entry->id))->toBe([
+        (int)$siteA->id => 'Original A',
+        (int)$siteB->id => 'Original B',
+    ]);
 
+    return [$entry, (int)(new Query())->from(VizyTable::CONTENT_RECOVERY)->where(['ownerId' => $entry->id])->max('id')];
+}
+
+function recoveryPropagationRowsAfter(int $ownerId, int $afterId): array
+{
+    return array_values(array_filter(
+        recoveryPropagationRows($ownerId),
+        static fn(array $row): bool => (int)$row['id'] > $afterId,
+    ));
+}
+
+it('captures one whole prior state when a multi-site owner is saved', function(string $method, int $savedSiteIndex) {
+    $schema = recoveryPropagationSchema($method);
+    [$siteA, $siteB] = $schema['sites'];
+    [$entry, $lastId] = recoveryPropagationEntry($schema, 'Recovery propagation');
+    $savedSite = $schema['sites'][$savedSiteIndex];
+
+    recoveryPropagationSave($schema, $entry->id, $savedSite->id, 'Changed');
+    $rows = recoveryPropagationRowsAfter($entry->id, $lastId);
+
+    // Each site's own earlier content is in the one record.
     expect($rows)->toHaveCount(1)
         ->and(recoveryPropagationTexts($rows[0]))->toBe([
-            (int)$siteA->id => 'Original',
-            (int)$siteB->id => 'Original',
+            (int)$siteA->id => 'Original A',
+            (int)$siteB->id => 'Original B',
         ]);
+
+    // A per-site translation keeps the other site's content, and a shared one takes the change.
+    $current = [(int)$siteA->id => 'Original A', (int)$siteB->id => 'Original B'];
+
+    foreach ($current as $siteId => $text) {
+        if ($siteId === (int)$savedSite->id || $method === Field::TRANSLATION_METHOD_NONE) {
+            $current[$siteId] = 'Changed';
+        }
+    }
+
+    expect(recoveryPropagationCurrent($schema, $entry->id))->toBe($current);
 })->with([
     'not translatable, saved on the primary site' => [Field::TRANSLATION_METHOD_NONE, 0],
     'not translatable, saved on another site' => [Field::TRANSLATION_METHOD_NONE, 1],
     'translated per site, saved on the primary site' => [Field::TRANSLATION_METHOD_SITE, 0],
     'translated per site, saved on another site' => [Field::TRANSLATION_METHOD_SITE, 1],
 ]);
+
+it('captures one whole prior state when Craft propagates an owner without saving it', function() {
+    $schema = recoveryPropagationSchema(Field::TRANSLATION_METHOD_NONE);
+    [$siteA, $siteB] = $schema['sites'];
+    [$entry, $lastId] = recoveryPropagationEntry($schema, 'Recovery propagate only');
+
+    // A changed value pushed to another site without saving the source site.
+    $source = Entry::find()->id($entry->id)->siteId($siteA->id)->status(null)->one();
+    $source->setFieldValue($schema['field']->handle, VizyFixtureFactory::paragraphDocument('Propagated'));
+    Craft::$app->getElements()->propagateElement($source, $siteB->id);
+    $rows = recoveryPropagationRowsAfter($entry->id, $lastId);
+
+    expect($rows)->toHaveCount(1)
+        ->and(recoveryPropagationTexts($rows[0]))->toBe([
+            (int)$siteA->id => 'Original A',
+            (int)$siteB->id => 'Original B',
+        ])
+        ->and(recoveryPropagationCurrent($schema, $entry->id))->toBe([
+            (int)$siteA->id => 'Original A',
+            (int)$siteB->id => 'Propagated',
+        ]);
+});
 
 it('keeps one whole prior state per save within automatic retention on multiple sites', function() {
     $schema = recoveryPropagationSchema(Field::TRANSLATION_METHOD_NONE);

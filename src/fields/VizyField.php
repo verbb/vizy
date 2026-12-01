@@ -715,11 +715,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
             }
         }
 
-        // One capture per owner save. The first site's save snapshots every site before any
-        // is written, and each propagated site save would only add a half-written mix.
-        if (!$element->propagating) {
-            Vizy::$plugin->getContentRecovery()->capture($element, $this);
-        }
+        Vizy::$plugin->getContentRecovery()->captureSave($element, $this);
 
         // Craft uses duplication internally for drafts, revisions, and restores.
         // Only a true canonical-owner duplicate receives new document identity.
@@ -767,6 +763,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
     public function afterElementPropagate(ElementInterface $element, bool $isNew): void
     {
         parent::afterElementPropagate($element, $isNew);
+        Vizy::$plugin->getContentRecovery()->endSave($element, $this);
 
         // Run once per owner after all localized content has been persisted,
         // still within Craft's save transaction. Hosted fields are visited by
