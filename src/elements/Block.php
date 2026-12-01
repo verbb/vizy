@@ -8,8 +8,12 @@ use verbb\vizy\models\BlockType;
 use Craft;
 use craft\base\Element;
 use craft\base\ElementInterface;
+use craft\base\FieldInterface;
 use craft\elements\conditions\ElementConditionInterface;
 use craft\elements\User;
+use craft\fields\Money;
+use craft\fields\Number;
+use craft\fields\Range;
 use craft\models\FieldLayout;
 
 class Block extends Element
@@ -37,10 +41,41 @@ class Block extends Element
     private ?VizyField $_field = null;
     private string $_blockUid = '';
     private ?MatrixAnchor $_matrixAnchor = null;
+    private bool $_readingStoredValue = false;
 
 
     // Public Methods
     // =========================================================================
+
+    /**
+     * Craft treats an element with no site settings as fresh, and gives a fresh element's empty fields
+     * their Default Value. A Block never has site settings, so it stays fresh, which a new Block's
+     * untouched fields rely on to get their defaults.
+     */
+    public function getIsFresh(): bool
+    {
+        return !$this->_readingStoredValue && parent::getIsFresh();
+    }
+
+    /**
+     * Reads a cleared Number, Money or Range field as empty rather than as its Default Value, as Craft does
+     * for a saved element. A slot that holds `null` was cleared, while a slot the Block doesn't have yet
+     * still gets its default. Other field types keep reading a `null` slot as they always have.
+     */
+    public function normalizeStoredEmptyValue(FieldInterface $field): void
+    {
+        if (!$field instanceof Number && !$field instanceof Money && !$field instanceof Range) {
+            return;
+        }
+
+        $this->_readingStoredValue = true;
+
+        try {
+            $this->getFieldValue($field->handle);
+        } finally {
+            $this->_readingStoredValue = false;
+        }
+    }
 
     public function getMatrixAnchor(): ?MatrixAnchor
     {
@@ -67,6 +102,7 @@ class Block extends Element
         if (!$this->_type) {
             throw new \LogicException('Vizy Block Element has no Block Type context.');
         }
+
         return $this->_type;
     }
 
@@ -80,6 +116,7 @@ class Block extends Element
         if (!$this->_field) {
             throw new \LogicException('Vizy Block Element has no Vizy field context.');
         }
+
         return $this->_field;
     }
 
@@ -103,6 +140,7 @@ class Block extends Element
         if (!$this->_owner) {
             throw new \LogicException('Vizy Block Element has no owner context.');
         }
+
         return $this->_owner;
     }
 

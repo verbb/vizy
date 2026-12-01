@@ -269,6 +269,11 @@ final class BlockFieldEditability
 
             if (array_key_exists($uid, $slots)) {
                 $element->setFieldValue($craftField->handle, FieldSlotValues::forSetFieldValue($craftField, $slots[$uid], $element));
+
+                // Conditions must read a cleared field as the form and the saved Block do.
+                if ($slots[$uid] === null) {
+                    $element->normalizeStoredEmptyValue($craftField);
+                }
             }
         }
 

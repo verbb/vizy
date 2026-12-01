@@ -317,10 +317,15 @@ final class VizyDocument
             }
 
             if ($block->hasRawFieldValue($uid)) {
+                $raw = $block->rawFieldValue($uid);
                 $element->setFieldValue(
                     $craftField->handle,
-                    FieldSlotValues::forSetFieldValue($craftField, $block->rawFieldValue($uid), $element),
+                    FieldSlotValues::forSetFieldValue($craftField, $raw, $element),
                 );
+
+                if ($raw === null) {
+                    $element->normalizeStoredEmptyValue($craftField);
+                }
             }
         }
 

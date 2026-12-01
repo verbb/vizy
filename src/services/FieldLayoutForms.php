@@ -323,6 +323,10 @@ final class FieldLayoutForms extends Component
                         $block,
                     ),
                 );
+
+                if ($attrs['fieldSlots'][$placement->uid] === null) {
+                    $block->normalizeStoredEmptyValue($craftField);
+                }
             }
 
             $wrapperId = Html::id("{$namespace}[fields][{$craftField->handle}]") . '-field';
