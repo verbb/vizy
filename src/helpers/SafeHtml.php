@@ -7,6 +7,7 @@ use craft\helpers\HtmlPurifier;
 use HTMLPurifier_AttrDef_URI;
 use HTMLPurifier_Config;
 use HTMLPurifier_Context;
+use HTMLPurifier_URIParser;
 
 /**
  * Library-backed HTML/URI hardening for render + GraphQL URL convenience.
@@ -66,6 +67,12 @@ final class SafeHtml
         }
 
         $config->set('URI.AllowedSchemes', $allowed);
+
+        // HTMLPurifier ships no `sms` scheme, and registering one would allow it in every
+        // purifier config on the site, so SMS links are checked here instead.
+        if (isset($allowed['sms']) && preg_match('/^sms:/i', $trimmed) === 1) {
+            return self::_sanitizeSmsUri($trimmed, $config);
+        }
 
         $def = new HTMLPurifier_AttrDef_URI();
         $context = new HTMLPurifier_Context();
@@ -133,6 +140,62 @@ final class SafeHtml
         }
 
         return $out;
+    }
+
+    /**
+     * Validate an `sms:` URI the way HTMLPurifier's own `tel` scheme validates phone
+     * numbers. RFC 5724 allows several comma-separated numbers and a `body` query.
+     * Only the numbers and the message body are kept.
+     */
+    private static function _sanitizeSmsUri(string $uri, HTMLPurifier_Config $config): ?string
+    {
+        $def = new HTMLPurifier_AttrDef_URI();
+        $parsed = (new HTMLPurifier_URIParser())->parse($def->parseCDATA($uri));
+
+        if ($parsed === false || !$parsed->validate($config, new HTMLPurifier_Context())) {
+            return null;
+        }
+
+        // iOS puts the message after the numbers as `&body=`, and RFC 5724 as a `?body=`
+        // query. Split both off first, so their digits never join a number.
+        [$recipients, $inlineParams] = array_pad(explode('&', $parsed->path, 2), 2, '');
+        $body = self::_smsBody((string)$parsed->query) ?? self::_smsBody($inlineParams);
+        $numbers = [];
+
+        foreach (explode(',', rawurldecode($recipients)) as $recipient) {
+            // Drop parameters such as `;phone-context=`, then keep digits and the leading plus.
+            $number = (string)preg_replace('/[^\d+]/', '', preg_split('/[;&?]/', $recipient)[0]);
+
+            if ($number !== '') {
+                $numbers[] = $number;
+            }
+        }
+
+        $parsed->scheme = 'sms';
+        $parsed->userinfo = null;
+        $parsed->host = null;
+        $parsed->port = null;
+        $parsed->path = implode(',', $numbers);
+        $parsed->query = $body !== null ? 'body=' . rawurlencode($body) : null;
+
+        return $parsed->toString();
+    }
+
+    /**
+     * Read `body` from an `sms:` parameter string. A literal `+` stays a plus, because
+     * RFC 5724 percent-encodes the body rather than form-encoding it.
+     */
+    private static function _smsBody(string $params): ?string
+    {
+        foreach (explode('&', $params) as $param) {
+            [$name, $value] = array_pad(explode('=', $param, 2), 2, '');
+
+            if (strtolower(rawurldecode($name)) === 'body') {
+                return rawurldecode($value);
+            }
+        }
+
+        return null;
     }
 
     /**

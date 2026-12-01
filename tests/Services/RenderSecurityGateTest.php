@@ -7,6 +7,7 @@ use verbb\vizy\base\RenderContext;
 use verbb\vizy\document\DocumentParser;
 use verbb\vizy\document\VizyDocument;
 use verbb\vizy\fields\VizyField;
+use verbb\vizy\gql\GqlMark;
 use verbb\vizy\helpers\SafeHtml;
 use verbb\vizy\marks\Link;
 use verbb\vizy\Vizy;
@@ -83,6 +84,43 @@ it('does not emit javascript: link href from semantic url values', function() {
     expect($html)->toContain('Click')
         ->and($html)->not->toContain('javascript:')
         ->and($html)->not->toMatch('/<a\b/i');
+});
+
+it('keeps SMS links next to tel links without allowing other schemes', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    expect(SafeHtml::sanitizeUri('sms:+15551234567'))->toBe('sms:+15551234567')
+        ->and(SafeHtml::sanitizeUri('SMS:+1 (555) 123-4567'))->toBe('sms:+15551234567')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567,+15557654321'))->toBe('sms:+15551234567,+15557654321')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567?body=Hello%20there'))->toBe('sms:+15551234567?body=Hello%20there')
+        // Digits in an iOS `&body=`, a `;` parameter or another query parameter never join the number.
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567&body=Code 42'))->toBe('sms:+15551234567?body=Code%2042')
+        ->and(SafeHtml::sanitizeUri('sms:5551234;phone-context=+1'))->toBe('sms:5551234')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567;x=1,+15557654321&body=Hi'))->toBe('sms:+15551234567,+15557654321?body=Hi')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567?body=Call%20555&to=9'))->toBe('sms:+15551234567?body=Call%20555')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567&subject=7'))->toBe('sms:+15551234567')
+        // A literal plus in the body stays a plus rather than becoming a space.
+        ->and(SafeHtml::sanitizeUri('sms:+1555?body=1+1%3D2'))->toBe('sms:+1555?body=1%2B1%3D2')
+        ->and(SafeHtml::sanitizeUri('sms:+15551234567', SafeHtml::RESOURCE_SCHEMES))->toBeNull()
+        ->and(SafeHtml::sanitizeUri('tel:+15551234567'))->toBe('tel:+15551234567')
+        // Vizy must not register `sms` globally, which would allow it in every other purifier config.
+        ->and(HTMLPurifier_URISchemeRegistry::instance()->getScheme('sms', HTMLPurifier_Config::createDefault(), new HTMLPurifier_Context()))->toBeNull();
+
+    $link = static fn(string $type, string $value) => ['type' => 'link', 'attrs' => ['type' => $type, 'value' => $value]];
+    $document = (new DocumentParser())->parse([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Text us', 'marks' => [$link('sms', '+15551234567')]]]],
+            ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Call us', 'marks' => [$link('tel', '+15551234567')]]]],
+        ],
+    ], new Entry(['title' => 'Owner']), new VizyField(['name' => 'Body', 'handle' => 'body']));
+
+    expect((string)$document->render())->toBe('<p><a href="sms:+15551234567">Text us</a></p><p><a href="tel:+15551234567">Call us</a></p>')
+        ->and(GqlMark::fromRaw($link('sms', '+15551234567'))->linkUrl())->toBe('sms:+15551234567')
+        ->and(GqlMark::fromRaw($link('tel', '+15551234567'))->linkUrl())->toBe('tel:+15551234567')
+        // Vizy 3 links keep the SMS href as stored.
+        ->and(Link::resolveHref(['href' => 'sms:+15551234567']))->toBe('sms:+15551234567');
 });
 
 it('omits iframe when src fails URI sanitize', function() {
