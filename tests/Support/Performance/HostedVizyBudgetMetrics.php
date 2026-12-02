@@ -6,6 +6,7 @@ namespace Tests\Support\Performance;
 
 use craft\helpers\Json;
 use RuntimeException;
+use Tests\Support\BootstrapTemplates;
 
 /**
  * Structural Hosted Vizy metrics stay deterministic in CI. Wall-clock and
@@ -30,14 +31,10 @@ final class HostedVizyBudgetMetrics
             $html,
             $hostedMatches,
         );
-        preg_match_all(
-            '/<template\b[^>]*\bdata-vizy-bootstrap(?:="[^"]*")?[^>]*>(.*?)<\/template>/s',
-            $html,
-            $matches,
-        );
+        $bootstrapBodies = BootstrapTemplates::all($html);
 
         $manifestHashes = [];
-        foreach ($matches[1] ?? [] as $encoded) {
+        foreach ($bootstrapBodies as $encoded) {
             $bootstrap = Json::decode((string)$encoded);
             $hash = $bootstrap['manifest']['hash'] ?? null;
             if (!is_string($hash) || $hash === '') {
@@ -49,7 +46,7 @@ final class HostedVizyBudgetMetrics
         return [
             'bytes' => strlen($html),
             'hostedEditors' => count($hostedMatches[0] ?? []),
-            'bootstrapTemplates' => count($matches[1] ?? []),
+            'bootstrapTemplates' => count($bootstrapBodies),
             'bootstrapEditorCalls' => substr_count($html, 'bootstrapEditor('),
             'manifestHashes' => $manifestHashes,
         ];

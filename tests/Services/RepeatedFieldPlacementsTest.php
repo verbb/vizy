@@ -8,6 +8,7 @@ use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
+use Tests\Support\BootstrapTemplates;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use Tests\Support\WebControllerHarness;
@@ -425,13 +426,12 @@ it('renders and rechecks repeated Hosted placements beneath the second root plac
     ], $owner, $fields[1]);
     WebControllerHarness::withWebRequest([], 'elements/save', function() use ($owner, $fields, $document, $slots) {
         $html = $fields[1]->getInputHtml($document, $owner);
-        preg_match('/<template\b[^>]*data-vizy-bootstrap[^>]*>(.*?)<\/template>/s', $html, $rootMatch);
-        $root = Json::decode($rootMatch[1]);
+        $root = Json::decode(BootstrapTemplates::first($html));
         expect($root['initialFieldLayouts'])->toHaveCount(1);
-        preg_match_all('/<template\b[^>]*data-vizy-bootstrap[^>]*>(.*?)<\/template>/s', $root['initialFieldLayouts'][0]['html'], $matches);
-        expect($matches[1])->toHaveCount(2);
+        $hostedBootstraps = BootstrapTemplates::all($root['initialFieldLayouts'][0]['html']);
+        expect($hostedBootstraps)->toHaveCount(2);
         $controller = new \verbb\vizy\controllers\FieldLayoutController('field-layout', Vizy::$plugin);
-        foreach ($matches[1] as $index => $json) {
+        foreach ($hostedBootstraps as $index => $json) {
             $bootstrap = Json::decode($json);
             $context = Vizy::$plugin->getEditorContexts()->verify($bootstrap['editorContextToken']);
             expect($context['ownerPlacementUid'])->toBe($fields[1]->layoutElement->uid)

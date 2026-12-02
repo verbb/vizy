@@ -6,6 +6,7 @@ use craft\fieldlayoutelements\CustomField;
 use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
+use Tests\Support\BootstrapTemplates;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use Tests\Support\Performance\HostedVizyBudgetMetrics;
 use Tests\Support\Performance\QueryProfiler;
@@ -85,9 +86,9 @@ it('keeps ten sibling hosted bootstraps structurally linear', function() {
         // IDs/tokens vary by a fixed amount; sibling growth must remain linear.
         ->and($branch['bytes'])->toBeLessThanOrEqual((int)ceil($single['bytes'] * 10 * 1.02));
 
-    preg_match_all('/<template\b[^>]*data-vizy-bootstrap[^>]*>(.*?)<\/template>/s', $branchHtml, $payloads);
-    expect($payloads[1])->toHaveCount(10);
-    foreach ($payloads[1] as $payload) {
+    $payloads = BootstrapTemplates::all($branchHtml);
+    expect($payloads)->toHaveCount(10);
+    foreach ($payloads as $payload) {
         expect(json_decode($payload, true, flags: JSON_THROW_ON_ERROR)['document'])->toBe($expectedDocument);
     }
     expect($branchProfile['queries'])->toBeLessThanOrEqual(max(10, $singleProfile['queries'] * 10));

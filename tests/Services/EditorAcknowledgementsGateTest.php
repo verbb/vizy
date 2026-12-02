@@ -10,6 +10,7 @@ use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
 use craft\web\Response as WebResponse;
+use Tests\Support\BootstrapTemplates;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use Tests\Support\WebControllerHarness;
@@ -511,8 +512,7 @@ it('reopens a failed upload with a retry token for the current saved document on
     $readBootstrap = function($document) use ($context, $owner) {
         return WebControllerHarness::withWebRequest([], 'entries/edit-entry', function() use ($context, $owner, $document) {
             $html = $context['field']->getInputHtml($document, $owner);
-            preg_match('/<template\b[^>]*data-vizy-bootstrap[^>]*>(.*?)<\/template>/s', $html, $matches);
-            return Json::decode($matches[1]);
+            return Json::decode(BootstrapTemplates::first($html));
         });
     };
     $bootstrap = $readBootstrap($value);
