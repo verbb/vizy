@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Security
+
+- Updated the regular expression library used by Find and Replace to address a high-severity denial-of-service advisory. ([GHSA-gg6h-894w-4m9c](https://github.com/advisories/GHSA-gg6h-894w-4m9c))
+
 ## 4.2.0 - 2026-12-02
 
 ### Added
