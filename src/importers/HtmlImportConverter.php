@@ -1109,6 +1109,49 @@ final class HtmlImportConverter
     private function _rubyText(DOMElement $element, array $marks, int $depth): array
     {
         $this->_diagnoseDiscardedAttributes($element);
+        $readings = [];
+        $base = [];
+
+        foreach ($element->childNodes as $child) {
+            if ($child instanceof DOMElement && $child->tagName === 'rt') {
+                $readings[] = [$base, $child];
+                $base = [];
+            } elseif (!$child instanceof DOMElement || $child->tagName !== 'rp') {
+                $base[] = $child;
+            }
+        }
+
+        if (count($readings) > 1) {
+            $nodes = [];
+            $allowRuby = $this->_allowsMark('rubyText');
+
+            if (!$allowRuby) {
+                $this->_diagnose('disallowedMark', 'The rubyText mark is not enabled for the destination field; its text was kept without that annotation.', $element, ['type' => 'rubyText']);
+            }
+
+            $previousReading = null;
+
+            foreach ($readings as [$children, $reading]) {
+                $annotation = mb_substr(trim($reading->textContent), 0, 200);
+                $pairMarks = $marks;
+
+                if ($annotation === '' || $children === []) {
+                    $this->_diagnose('invalidRubyText', 'A ruby annotation was missing its reading or base text.', $reading);
+                } elseif ($allowRuby) {
+                    $pairMarks[] = ['type' => 'rubyText', 'attrs' => ['rt' => $annotation]];
+
+                    if ($annotation === $previousReading) {
+                        $this->_diagnose('mergedRubyReading', 'Adjacent matching ruby readings were combined into one annotation.', $reading);
+                    }
+                }
+
+                array_push($nodes, ...$this->_convertRubyChildren($children, $pairMarks, $depth));
+                $previousReading = $annotation;
+            }
+
+            return [...$nodes, ...$this->_convertRubyChildren($base, $marks, $depth)];
+        }
+
         $annotationNode = $element->getElementsByTagName('rt')->item(0);
         $annotation = $annotationNode instanceof DOMElement ? trim($annotationNode->textContent) : '';
 
@@ -1145,6 +1188,21 @@ final class HtmlImportConverter
             }
 
             $nodes = [...$nodes, ...$this->_convertInlineNode($child, $marks, $depth + 1)];
+        }
+
+        return $nodes;
+    }
+
+    private function _convertRubyChildren(array $children, array $marks, int $depth): array
+    {
+        $nodes = [];
+
+        foreach ($children as $child) {
+            if ($child instanceof DOMElement && $child->tagName === 'rb') {
+                array_push($nodes, ...$this->_convertInlineChildren($child, $marks, $depth + 1));
+            } else {
+                array_push($nodes, ...$this->_convertInlineNode($child, $marks, $depth + 1));
+            }
         }
 
         return $nodes;

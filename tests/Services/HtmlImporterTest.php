@@ -4,12 +4,14 @@ declare(strict_types=1);
 
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use verbb\vizy\Vizy;
+use verbb\vizy\events\ModifyEditorConfigEvent;
 use verbb\vizy\events\RegisterHtmlImportRulesEvent;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\importers\HtmlImportException;
 use verbb\vizy\importers\HtmlImportConverter;
 use verbb\vizy\importers\HtmlImportOptions;
 use verbb\vizy\importers\HtmlImportRule;
+use verbb\vizy\services\EditorManifests;
 use verbb\vizy\services\HtmlImporter;
 use yii\base\Event;
 
@@ -104,6 +106,42 @@ it('round-trips the safe TextStyle family and reports unsupported inline CSS', f
     );
     expect($unsafe->diagnostics()[0]->code)->toBe('unsupportedInlineStyle')
         ->and($unsafe->document()->content()->nodes()[0]['content'][0])->not->toHaveKey('marks');
+});
+
+it('keeps multiple ruby readings with their base characters', function(string $ruby) {
+    $field = VizyFixtureFactory::vizyField();
+    $manifest = Vizy::$plugin->getEditorManifests()->build($field);
+    $manifest['enabledMarks'][] = 'rubyText';
+    $converter = new HtmlImportConverter($field, $manifest, new HtmlImportOptions(strict: true), []);
+    $result = $converter->convert('<p><em><ruby>' . $ruby . '</ruby></em></p>');
+
+    expect($result->diagnostics())->toBe([])
+        ->and((string)$result->document()->render())->toBe('<p><em><ruby><rb>東</rb><rt>とう</rt></ruby><ruby><rb>京</rb><rt>きょう</rt></ruby></em></p>');
+})->with([
+    'implicit bases' => ['東<rt>とう</rt>京<rt>きょう</rt>'],
+    'explicit bases and fallback' => ['<rb>東</rb><rp>(</rp><rt>とう</rt><rp>)</rp><rb>京</rb><rp>(</rp><rt>きょう</rt><rp>)</rp>'],
+]);
+
+it('reports when multiple ruby readings would merge and refuses a strict import', function() {
+    $field = VizyFixtureFactory::vizyField();
+    $enableRuby = static function(ModifyEditorConfigEvent $event) {
+        $event->config['capabilities']['marks'][] = 'rubyText';
+    };
+    Event::on(EditorManifests::class, EditorManifests::EVENT_MODIFY_EDITOR_CONFIG, $enableRuby);
+
+    try {
+        $html = '<p><ruby>高<rt>こう</rt>校<rt>こう</rt></ruby></p>';
+        $importer = Vizy::$plugin->getHtmlImporter();
+        $result = $importer->convert($html, $field);
+
+        expect($result->isLossless())->toBeFalse()
+            ->and($result->diagnostics()[0]->code)->toBe('mergedRubyReading')
+            ->and((string)$result->document()->render())->toBe('<p><ruby><rb>高校</rb><rt>こう</rt></ruby></p>')
+            ->and(fn() => $importer->convert($html, $field, new HtmlImportOptions(strict: true)))
+            ->toThrow(HtmlImportException::class, 'Strict HTML import refused');
+    } finally {
+        Event::off(EditorManifests::class, EditorManifests::EVENT_MODIFY_EDITOR_CONFIG, $enableRuby);
+    }
 });
 
 it('round-trips ruby text, task lists, details, and highlighted code semantics', function() {
