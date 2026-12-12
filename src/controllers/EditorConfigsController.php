@@ -58,6 +58,7 @@ class EditorConfigsController extends Controller
             if (!is_array($members) || !array_is_list($members)) {
                 continue;
             }
+
             $normalized[(string)$name] = array_values(array_map(
                 'strval',
                 array_filter($members, static fn(mixed $member): bool => is_scalar($member)),
@@ -80,12 +81,14 @@ class EditorConfigsController extends Controller
         ]);
     }
 
-    public function actionEdit(?string $id = null): Response
+    public function actionEdit(?string $id = null, ?string $configId = null): Response
     {
         $this->requireAdmin();
 
         $service = Vizy::$plugin->getEditorConfigs();
-        $isNew = $id === null || $id === 'new';
+        // Field settings pages opened before the update send id=new to create a config.
+        $id = $configId ?? ($id === 'new' ? null : $id);
+        $isNew = $id === null;
         $isFile = false;
         $filename = null;
         $fileJson = null;
@@ -102,6 +105,7 @@ class EditorConfigsController extends Controller
             if (!$config) {
                 throw new NotFoundHttpException('Editor Config not found.');
             }
+
             $isFile = ($config['source'] ?? null) === EditorConfigs::SOURCE_FILE;
             $filename = is_string($config['filename'] ?? null) ? $config['filename'] : null;
 
@@ -131,7 +135,7 @@ class EditorConfigsController extends Controller
                 // is resolved against the save response, so a brand new config lands on its
                 // own edit screen rather than on `new`.
                 ->addAltAction(Craft::t('app', 'Save and continue editing'), [
-                    'redirect' => 'vizy/settings/editor-configs/{id}',
+                    'redirect' => 'vizy/settings/editor-configs/edit/{id}',
                     'shortcut' => true,
                     'retainScroll' => true,
                 ]);
@@ -214,7 +218,7 @@ class EditorConfigsController extends Controller
 
         // Failures return to the form they came from: the create screen for a new
         // config, otherwise that config's edit screen.
-        $failureUrl = UrlHelper::cpUrl('vizy/settings/editor-configs/' . ($isNew ? 'new' : $id));
+        $failureUrl = UrlHelper::cpUrl('vizy/settings/editor-configs/' . ($isNew ? 'new' : 'edit/' . $id));
 
         if ($id === '') {
             $message = Craft::t('vizy', 'An Editor Config ID is required.');

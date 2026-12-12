@@ -28,6 +28,7 @@ trait Routes
                 'vizy/settings/block-types/<uid:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}>' => 'vizy/block-types/edit',
                 'vizy/settings/editor-configs' => 'vizy/editor-configs/index',
                 'vizy/settings/editor-configs/new' => 'vizy/editor-configs/edit',
+                'vizy/settings/editor-configs/edit/<configId:[\\w\\-]+>' => 'vizy/editor-configs/edit',
                 'vizy/settings/editor-configs/<id:[\\w\\-]+>' => 'vizy/editor-configs/edit',
                 'vizy/settings/migrations' => 'vizy/rich-text-conversions/index',
                 'vizy/settings/migrations/to-vizy' => 'vizy/rich-text-conversions/to-vizy',

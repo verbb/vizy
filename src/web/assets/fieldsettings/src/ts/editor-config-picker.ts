@@ -29,7 +29,7 @@ function openSlideout(select: HTMLSelectElement, id: string | null): void {
     if (!Craft?.CpScreenSlideout) return;
 
     const slideout = new Craft.CpScreenSlideout('vizy/editor-configs/edit', {
-        params: id ? { id } : { id: 'new' },
+        params: id === null ? {} : { configId: id },
     });
 
     slideout.on('submit', (event) => {

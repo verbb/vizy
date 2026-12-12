@@ -17,6 +17,7 @@
 - Fixed Craft’s search still matching a Vizy field’s replaced content, and not its restored content, after restoring the field with `vizy/recovery/restore`.
 - Fixed restoring a Vizy field that had been cleared not keeping a recovery record of its empty state, so the restore couldn’t be undone.
 - Fixed HTML imports splitting a link or other formatting that contains a line break in two.
+- Fixed an Editor Config with the ID `new` opening the New Editor Config form instead of its settings.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

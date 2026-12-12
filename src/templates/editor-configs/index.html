@@ -19,7 +19,7 @@
     {% set tableData = tableData | merge([{
         id: id,
         title: config.label,
-        url: url('vizy/settings/editor-configs/' ~ id),
+        url: url('vizy/settings/editor-configs/edit/' ~ id),
         name: config.label | e,
         handle: id,
         source: isFile

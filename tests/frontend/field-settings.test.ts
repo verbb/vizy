@@ -574,3 +574,35 @@ describe('vizy field settings configurator', () => {
         expect(postedGroups(element).map((group) => group.blockTypeUids)).toEqual([[TYPE_B], [TYPE_A]]);
     });
 });
+
+it('distinguishes a new Editor Config from editing the saved config with ID new', async () => {
+    const { bind } = await import('../../src/web/assets/fieldsettings/src/ts/editor-config-picker');
+    const controls = document.createElement('div');
+    controls.innerHTML = `
+        <div class="flex">
+            <select><option value="new" selected>New</option></select>
+            <button data-vizy-new-editor-config></button>
+            <button data-vizy-edit-editor-config></button>
+        </div>
+    `;
+
+    const opened = vi.fn();
+    vi.stubGlobal('Craft', {
+        CpScreenSlideout: class {
+            constructor(action: string, settings: object) { opened(action, settings); }
+            on() {}
+        },
+    });
+
+    try {
+        bind(controls);
+        controls.querySelector('button[data-vizy-new-editor-config]')!.dispatchEvent(new Event('click'));
+        controls.querySelector('button[data-vizy-edit-editor-config]')!.dispatchEvent(new Event('click'));
+        expect(opened.mock.calls).toEqual([
+            ['vizy/editor-configs/edit', { params: {} }],
+            ['vizy/editor-configs/edit', { params: { configId: 'new' } }],
+        ]);
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});
