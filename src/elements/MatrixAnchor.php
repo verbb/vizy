@@ -130,6 +130,13 @@ class MatrixAnchor extends Element
         $this->_parentOwner = $owner;
     }
 
+    public function getRootOwner(): ElementInterface
+    {
+        // Craft's fields read the entry that rows belong to from here, such as for `{rootOwner.slug}`
+        // in an upload location, and to tell whether the rows are part of a draft or revision.
+        return $this->getParentOwner()?->getRootOwner() ?? $this;
+    }
+
     public function getSupportedSites(): array
     {
         $owner = $this->getParentOwner();
