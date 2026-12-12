@@ -17,8 +17,11 @@ use craft\base\ElementInterface;
 use craft\db\Query;
 use craft\db\Table;
 use craft\events\DraftEvent;
+use craft\events\ElementEvent;
+use craft\helpers\ElementHelper;
 use craft\helpers\Json;
 use craft\fields\Matrix;
+use craft\services\Elements;
 
 use yii\base\Event;
 
@@ -658,6 +661,23 @@ final class ContentRecovery extends Component
 
                 if ($stored[$snapshot['placementUid']] !== $site['value']) {
                     throw new RuntimeException('The restored document did not match its recovery record.');
+                }
+            }
+
+            if ($field->searchable && !ElementHelper::isRevision($owner)) {
+                $elements = Craft::$app->getElements();
+
+                foreach ($snapshot['sites'] as $site) {
+                    $restored = $elements->getElementById($owner->id, $owner::class, $site['siteId']);
+
+                    if ($restored) {
+                        $event = new ElementEvent(['element' => $restored]);
+                        $elements->trigger(Elements::EVENT_BEFORE_UPDATE_SEARCH_INDEX, $event);
+
+                        if ($event->isValid) {
+                            Craft::$app->getSearch()->indexElementAttributes($restored, [$field->handle]);
+                        }
+                    }
                 }
             }
 

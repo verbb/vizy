@@ -183,6 +183,33 @@ it('captures one whole prior state when a multi-site owner is saved', function(s
     'translated per site, saved on another site' => [Field::TRANSLATION_METHOD_SITE, 1],
 ]);
 
+it('updates search on every restored site', function() {
+    $field = new VizyField([
+        'name' => 'Recovery search',
+        'handle' => 'recoverSearch' . StringHelper::randomString(6),
+        'editorMode' => VizyField::MODE_RICH_TEXT,
+        'searchable' => true,
+    ]);
+    expect(Craft::$app->getFields()->saveField($field))->toBeTrue();
+    CustomFieldBehavior::$fieldHandles[$field->handle] = true;
+    $sites = VizyFixtureFactory::ensureSites(2);
+    $section = VizyFixtureFactory::multisiteSection($field, 2, $sites);
+    $entry = VizyFixtureFactory::entryOnSite($section, $field, $sites[0], 'Recovery search', VizyFixtureFactory::paragraphDocument('Apricot'));
+    $entry->setFieldValue($field->handle, VizyFixtureFactory::paragraphDocument('Quince'));
+    expect(Craft::$app->getElements()->saveElement($entry))->toBeTrue();
+
+    $matches = static fn($site, $word) => Entry::find()->id($entry->id)->siteId($site->id)->search($word)->exists();
+    foreach ($sites as $site) {
+        expect($matches($site, 'Quince'))->toBeTrue()->and($matches($site, 'Apricot'))->toBeFalse();
+    }
+
+    $recovery = \verbb\vizy\Vizy::$plugin->getContentRecovery();
+    $recovery->restore((int)$recovery->records($entry->id)[0]['id']);
+    foreach ($sites as $site) {
+        expect($matches($site, 'Quince'))->toBeFalse()->and($matches($site, 'Apricot'))->toBeTrue();
+    }
+});
+
 it('captures one whole prior state when Craft propagates an owner without saving it', function() {
     $schema = recoveryPropagationSchema(Field::TRANSLATION_METHOD_NONE);
     [$siteA, $siteB] = $schema['sites'];
