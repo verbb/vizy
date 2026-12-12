@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Changed
+- Vizy no longer outputs a `style` attribute saved on its own nodes and marks. Content upgraded from Vizy 3 with a custom button that set `style` loses that styling on the front end, so use a class, a node or mark template, or the `modifyTag` event instead. Text styles, layouts and custom extensions aren’t affected.
+
+### Fixed
+- Fixed a low-severity content injection vulnerability.
+
 ### Security
 
 - Updated the regular expression library used by Find and Replace to address a high-severity denial-of-service advisory. ([GHSA-gg6h-894w-4m9c](https://github.com/advisories/GHSA-gg6h-894w-4m9c))

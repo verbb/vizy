@@ -3,14 +3,18 @@
 declare(strict_types=1);
 
 use craft\elements\Entry;
+use Tests\Support\Types\StyledNote;
 use verbb\vizy\base\RenderContext;
 use verbb\vizy\document\DocumentParser;
 use verbb\vizy\document\VizyDocument;
+use verbb\vizy\events\RegisterExtensionsEvent;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\gql\GqlMark;
 use verbb\vizy\helpers\SafeHtml;
 use verbb\vizy\marks\Link;
+use verbb\vizy\services\Extensions;
 use verbb\vizy\Vizy;
+use yii\base\Event;
 
 it('rejects javascript and data URIs via HTMLPurifier AttrDef', function() {
     expect(SafeHtml::sanitizeUri('javascript:alert(1)'))->toBeNull()
@@ -226,4 +230,65 @@ it('rejects malformed attribute names that break out of HTML attribute syntax', 
         ->and($html)->not->toContain('alert(1)')
         ->and($html)->toContain('keep-me')
         ->and($html)->toContain('Safe');
+});
+
+it('does not output an inline style stored on a built-in node or mark', function(string $type, array $node, string $expected) {
+    Vizy::$plugin->getExtensions()->reset();
+
+    // Go through the field's request handling, as a control panel save does.
+    $field = new VizyField(['name' => 'Body', 'handle' => 'body']);
+    $value = $field->normalizeValue(json_encode([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [$node],
+    ]), new Entry(['title' => 'Owner']));
+
+    expect(json_encode($value->toArray()))->toContain('example-style')
+        ->and((string)$value->render())->toBe($expected)
+        ->and((string)Vizy::$plugin->getRenderer()->renderNode($value, $node))->toBe($expected);
+})->with([
+    'paragraph' => ['paragraph', [
+        'type' => 'paragraph',
+        'attrs' => ['style' => '--example-style: 1', 'class' => 'lead'],
+        'content' => [['type' => 'text', 'text' => 'Text']],
+    ], '<p class="lead">Text</p>'],
+    'other letter case' => ['paragraph', [
+        'type' => 'paragraph',
+        'attrs' => ['STYLE' => '--example-style: 1'],
+        'content' => [['type' => 'text', 'text' => 'Text']],
+    ], '<p>Text</p>'],
+    'mark' => ['bold', [
+        'type' => 'paragraph',
+        'content' => [['type' => 'text', 'text' => 'Text', 'marks' => [
+            ['type' => 'bold', 'attrs' => ['style' => '--example-style: 1', 'class' => 'strong']],
+        ]]],
+    ], '<p><strong class="strong">Text</strong></p>'],
+]);
+
+it('keeps the inline styles Vizy and custom types set themselves', function() {
+    Vizy::$plugin->getExtensions()->reset();
+
+    $handler = function(RegisterExtensionsEvent $event) {
+        $event->nodes[] = StyledNote::class;
+    };
+    Event::on(Extensions::class, Extensions::EVENT_REGISTER_EXTENSIONS, $handler);
+
+    try {
+        $text = static fn(array $marks = []) => ['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => 'Text', 'marks' => $marks]]];
+        $document = (new DocumentParser())->parse([
+            'type' => 'doc',
+            'attrs' => ['schemaVersion' => VizyDocument::CURRENT_SCHEMA_VERSION],
+            'content' => [
+                $text([['type' => 'textStyle', 'attrs' => ['color' => '#ff0000']]]),
+                ['type' => 'styledNote', 'attrs' => ['style' => 'color: green'], 'content' => [$text()]],
+            ],
+        ], new Entry(['title' => 'Owner']), new VizyField(['name' => 'Body', 'handle' => 'body']));
+
+        expect((string)$document->render())
+            ->toContain('<span style="color: #ff0000;">Text</span>')
+            ->toContain('<aside style="color: green;"><p>Text</p></aside>');
+    } finally {
+        Event::off(Extensions::class, Extensions::EVENT_REGISTER_EXTENSIONS, $handler);
+        Vizy::$plugin->getExtensions()->reset();
+    }
 });

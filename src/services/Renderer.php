@@ -257,7 +257,7 @@ final class Renderer extends Component
             return '';
         }
 
-        $attrs = is_array($node['attrs'] ?? null) ? $node['attrs'] : [];
+        $attrs = $this->_storedAttrs($class, $node['attrs'] ?? null);
         $children = $this->_renderNodes(
             $node['content'] ?? [],
             $document,
@@ -287,6 +287,19 @@ final class Renderer extends Component
         }
 
         return TypeHtml::renderResolvedNode($class, $children, $attrs, $ctx);
+    }
+
+    private function _storedAttrs(string $class, mixed $attrs): array
+    {
+        $attrs = is_array($attrs) ? $attrs : [];
+
+        // Vizy's own types work out the inline styles they need in `resolveAttrs()`, so a stored one is never
+        // needed and isn't limited to safe values. Custom types can declare their own `style` attribute.
+        if (in_array($class::moduleId(), Extensions::PRODUCTION_MODULE_IDS, true)) {
+            return array_filter($attrs, fn($name) => strcasecmp((string)$name, 'style') !== 0, ARRAY_FILTER_USE_KEY);
+        }
+
+        return $attrs;
     }
 
     private function _shouldTrimEmptyParagraph(
@@ -326,8 +339,7 @@ final class Renderer extends Component
             return $html;
         }
 
-        $attrs = is_array($mark['attrs'] ?? null) ? $mark['attrs'] : [];
-
+        $attrs = $this->_storedAttrs($class, $mark['attrs'] ?? null);
         $attrs = $class::resolveAttrs($attrs, $ctx);
         $template = $this->_renderTemplate('mark', $mark['type'], $config);
 
