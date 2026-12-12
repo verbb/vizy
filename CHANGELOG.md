@@ -7,6 +7,8 @@
 - Vizy no longer outputs a `srcset` attribute saved on an image. One added by a node template or the `modifyTag` event still works.
 
 ### Fixed
+- Fixed Checkboxes and Multi-select fields inside blocks saving only the last selected option. The same problem affected fields that hold several values inside Matrix rows in a block, such as Entries and Assets fields, which lost all but the last value when anything in the row was edited.
+- Fixed the order of Table field rows inside blocks not being saved.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

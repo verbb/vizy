@@ -284,6 +284,107 @@ describe('typed field adapters', () => {
         expect(getFieldAdapter('craft.generic').read(root)).toEqual(['a', 'c']);
     });
 
+    it('keeps every selected option when Craft posts an empty value before the list', () => {
+        const root = document.createElement('div');
+        const name = 'vizyHost[n][b][fields][fields][colors]';
+        const checkboxes = (checked: string[]) => `
+            <input type="hidden" name="${name}" value="">
+            ${['red', 'green', 'blue'].map((value) => (
+                `<input type="checkbox" name="${name}[]" value="${value}"${checked.includes(value) ? ' checked' : ''}>`
+            )).join('')}
+        `;
+
+        root.innerHTML = checkboxes(['red', 'blue']);
+        expect(getFieldAdapter('craft.generic').read(root)).toEqual(['red', 'blue']);
+
+        // Each selection has to read differently, or the edit is skipped as unchanged.
+        root.innerHTML = checkboxes(['blue']);
+        expect(getFieldAdapter('craft.generic').read(root)).toEqual(['blue']);
+
+        root.innerHTML = checkboxes([]);
+        expect(getFieldAdapter('craft.generic').read(root)).toBe('');
+
+        root.innerHTML = `
+            <input type="hidden" name="${name}" value="">
+            <select name="${name}[]" multiple>
+                <option value="red" selected>Red</option>
+                <option value="green">Green</option>
+                <option value="blue" selected>Blue</option>
+            </select>
+        `;
+        expect(getFieldAdapter('craft.generic').read(root)).toEqual(['red', 'blue']);
+
+        // Fields inside a Matrix row post the same shape deeper in the name.
+        const matrix = 'vizyHost[n][b][fields][fields][matrix]';
+        root.innerHTML = `
+            <input type="hidden" name="${matrix}" value="">
+            <input type="hidden" name="${matrix}[sortOrder][]" value="uid:one">
+            <input type="hidden" name="${matrix}[entries][uid:one][fields][related]" value="">
+            <input type="hidden" name="${matrix}[entries][uid:one][fields][related][]" value="12">
+            <input type="hidden" name="${matrix}[entries][uid:one][fields][related][]" value="7">
+        `;
+        expect(getFieldAdapter('craft.matrix').read(root)).toEqual({
+            sortOrder: ['uid:one'],
+            entries: { 'uid:one': { fields: { related: ['12', '7'] } } },
+        });
+    });
+
+    it('keeps sparse numeric keys without filling the gaps', () => {
+        const root = document.createElement('div');
+        root.innerHTML = `
+            <input type="hidden" name="vizyHost[n][b][fields][fields][custom]" value="">
+            <input name="vizyHost[n][b][fields][fields][custom][12][label]" value="Twelve">
+            <input name="vizyHost[n][b][fields][fields][custom][4][label]" value="Four">
+        `;
+        expect(JSON.stringify(getFieldAdapter('craft.generic').read(root))).toBe(
+            '{"4":{"label":"Four"},"12":{"label":"Twelve"}}',
+        );
+    });
+
+    it('reads Table rows in the order they appear', () => {
+        const root = document.createElement('div');
+        const table = (name: string, rows: Array<[string, string]>) => `
+            <div class="field" data-type="craft\\fields\\Table">
+                <input type="hidden" name="${name}" value="">
+                <table class="editable"><tbody>
+                    ${rows.map(([id, value]) => `
+                        <tr data-id="${id}">
+                            <td><textarea name="${name}[${id}][col1]">${value}</textarea></td>
+                            <td>
+                                <input type="text" name="${name}[${id}][col2][date]" value="${value}-date">
+                                <input type="hidden" name="${name}[${id}][col2][locale]" value="en">
+                            </td>
+                        </tr>
+                    `).join('')}
+                </tbody></table>
+            </div>
+        `;
+        const rows = (values: string[]) => values.map((value) => ({
+            col1: value,
+            col2: { date: `${value}-date`, locale: 'en' },
+        }));
+        // PHP decodes both a list and an object with sequential keys to the same array.
+        const list = (value: unknown) => {
+            expect(Object.keys(value as object)).toEqual(Object.keys(Object.values(value as object)));
+            return Object.values(value as object);
+        };
+
+        const name = 'vizyHost[n][b][fields][fields][specs]';
+        root.innerHTML = table(name, [['2', 'C'], ['0', 'A'], ['1', 'B']]);
+        expect(list(getFieldAdapter('craft.generic').read(root))).toEqual(rows(['C', 'A', 'B']));
+
+        // Deleting a row leaves a gap in Craft's row IDs.
+        root.innerHTML = table(name, [['0', 'A'], ['2', 'C']]);
+        expect(list(getFieldAdapter('craft.generic').read(root))).toEqual(rows(['A', 'C']));
+
+        // An entry ID earlier in the name can match a row ID.
+        const matrix = 'vizyHost[n][b][fields][fields][matrix][entries][1][fields]';
+        root.innerHTML = table(`${matrix}[first]`, [['1', 'B'], ['0', 'A']]) + table(`${matrix}[second]`, [['3', 'D'], ['1', 'B']]);
+        const value = getFieldAdapter('craft.matrix').read(root) as any;
+        expect(list(value.entries[1].fields.first)).toEqual(rows(['B', 'A']));
+        expect(list(value.entries[1].fields.second)).toEqual(rows(['D', 'B']));
+    });
+
     it('ignores prototype mutation paths in generic Craft field names', () => {
         const root = document.createElement('div');
         root.innerHTML = `

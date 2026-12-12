@@ -199,7 +199,8 @@ function isPostedFieldName(name: string): boolean {
 
 /** @internal exported for unit tests */
 export function readGenericFieldValue(root: HTMLElement): JsonValue {
-    const entries: Array<{ name: string; value: string }> = [];
+    const entries: FormEntry[] = [];
+    const tableRows = new TableRowPositions();
 
     for (const el of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
         'input[name], textarea[name], select[name]',
@@ -227,35 +228,70 @@ export function readGenericFieldValue(root: HTMLElement): JsonValue {
             }
         }
 
+        const path = tableRows.apply(el, parseBracketPath(el.name));
+        if (!path.length || path.some(isUnsafePathSegment)) continue;
+
         if (el instanceof HTMLSelectElement && el.multiple) {
             for (const option of el.selectedOptions) {
-                entries.push({ name: el.name, value: option.value });
+                entries.push({ path, value: option.value });
             }
             continue;
         }
 
-        entries.push({ name: el.name, value: el.value });
+        entries.push({ path, value: el.value });
     }
 
-    const safeEntries = entries.filter(({ name }) => !parseBracketPath(name).some(isUnsafePathSegment));
-    if (!safeEntries.length) return null;
+    if (!entries.length) return null;
 
-    const tree = buildBracketTree(safeEntries);
-    return unwrapSingleFieldValue(tree, safeEntries[0]!.name);
+    return unwrapSingleFieldValue(buildBracketTree(entries), entries[0]!.path);
+}
+
+interface FormEntry {
+    path: string[];
+    value: string;
+}
+
+/**
+ * Craft names Table cells by row ID, which keeps its number when a row moves and
+ * leaves a gap when one is deleted. PHP reads posted rows in the order they arrive,
+ * but JavaScript sorts numeric keys, so use each row's position instead.
+ *
+ * Only Craft's own Table field discards its row IDs. Other fields can give
+ * numeric keys a meaning, so theirs stay as posted.
+ */
+class TableRowPositions {
+    #positions = new Map<Element, number>();
+    #counts = new Map<Element, number>();
+
+    /** Controls must be passed in document order. */
+    apply(control: HTMLElement, path: string[]): string[] {
+        const row = control.closest<HTMLElement>('tr[data-id]');
+        const field = row?.closest<HTMLElement>('.field');
+        if (!row || field?.dataset.type !== 'craft\\fields\\Table') return path;
+
+        // A Matrix entry's ID earlier in the name can be the same number.
+        const index = path.lastIndexOf(row.dataset.id ?? '');
+        if (index === -1) return path;
+
+        let position = this.#positions.get(row);
+        if (position === undefined) {
+            position = this.#counts.get(field) ?? 0;
+            this.#positions.set(row, position);
+            this.#counts.set(field, position + 1);
+        }
+
+        return [...path.slice(0, index), String(position), ...path.slice(index + 1)];
+    }
 }
 
 function isUnsafePathSegment(segment: string): boolean {
     return segment === '__proto__' || segment === 'prototype' || segment === 'constructor';
 }
 
-function buildBracketTree(entries: Array<{ name: string; value: string }>): JsonValue {
+function buildBracketTree(entries: FormEntry[]): JsonValue {
     const root: Record<string, unknown> = {};
 
-    for (const { name, value } of entries) {
-        const path = parseBracketPath(name);
-        if (!path.length || path.some(isUnsafePathSegment)) continue;
-        assignPath(root, path, value);
-    }
+    for (const { path, value } of entries) assignPath(root, path, value);
 
     return root as JsonValue;
 }
@@ -277,7 +313,6 @@ function assignPath(target: Record<string, unknown>, path: string[], value: stri
         const key = path[i]!;
         const last = i === path.length - 1;
         const nextKey = path[i + 1];
-        const asArrayIndex = key === '' || /^\d+$/.test(key);
 
         if (last) {
             if (Array.isArray(cursor)) {
@@ -317,9 +352,11 @@ function assignPath(target: Record<string, unknown>, path: string[], value: stri
                 ? []
                 : {};
         }
-        // Promote scalar clash to object/array if Craft posts nested keys later.
+        // Craft posts an empty `name` before a list or structured value, so an empty
+        // selection still submits. Replace it once nested keys follow. Numeric keys
+        // stay in an object, because an array would turn any gaps into null values.
         if (typeof object[key] !== 'object' || object[key] === null) {
-            object[key] = asArrayIndex ? [] : {};
+            object[key] = nextKey === '' ? [] : {};
         }
         cursor = object[key];
     }
@@ -329,8 +366,7 @@ function assignPath(target: Record<string, unknown>, path: string[], value: stri
  * Remove only the known form namespace and field handle. The field value
  * itself may contain singleton objects, which must retain their keys.
  */
-function unwrapSingleFieldValue(value: JsonValue, inputName: string): JsonValue {
-    const path = parseBracketPath(inputName);
+function unwrapSingleFieldValue(value: JsonValue, path: string[]): JsonValue {
     // FieldLayoutForms wraps Craft's fields[handle] in its own Vizy namespace.
     const depth = path[0] === 'vizyHost' && path[3] === 'fields' && path[4] === 'fields'
         ? 6
