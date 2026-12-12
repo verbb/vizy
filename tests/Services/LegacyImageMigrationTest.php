@@ -4,6 +4,7 @@ use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use verbb\vizy\document\DocumentParser;
 use verbb\vizy\legacy\Vizy3DocumentAdapter;
+use verbb\vizy\nodes\Image;
 
 function migrationPublicAsset(): craft\elements\Asset
 {
@@ -222,4 +223,39 @@ it('renders converted images whose transform handle no longer exists from the or
         ->and($resolve($retired, new verbb\vizy\fields\VizyField(['defaultTransform' => $fallback->uid])))
         ->toBe($asset->getUrl($fallback->handle))
         ->and((string)(new DocumentParser())->parse($retired)->render())->toContain('<img');
+});
+
+it('outputs a srcset on images only when a site’s own code adds it', function() {
+    $field = new verbb\vizy\fields\VizyField(['name' => 'Body', 'handle' => 'body']);
+    $document = $field->normalizeValue(json_encode([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => verbb\vizy\document\VizyDocument::CURRENT_SCHEMA_VERSION],
+        'content' => [[
+            'type' => 'image',
+            'attrs' => [
+                'assetUid' => migrationPublicAsset()->uid,
+                'siteMode' => 'current',
+                'altMode' => 'decorative',
+                'size' => 'default',
+                'srcset' => 'https://example.com/stored.png 1x',
+                'sizes' => '100vw',
+            ],
+        ]],
+    ]), new craft\elements\Entry(['title' => 'Owner']));
+
+    expect((string)$document->render())
+        ->toContain('src="https://example.test/images/')
+        ->not->toContain('srcset')
+        ->not->toContain('stored.png');
+
+    $handler = function(verbb\vizy\events\ModifyNodeTagEvent $event) {
+        $event->tag[0]['attrs']['srcset'] = 'https://example.test/images/large.png 2x';
+    };
+    yii\base\Event::on(Image::class, Image::EVENT_MODIFY_TAG, $handler);
+
+    try {
+        expect((string)$document->render())->toContain('srcset="https://example.test/images/large.png 2x"');
+    } finally {
+        yii\base\Event::off(Image::class, Image::EVENT_MODIFY_TAG, $handler);
+    }
 });

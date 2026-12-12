@@ -4,9 +4,10 @@
 
 ### Changed
 - Vizy no longer outputs a `style` attribute saved on its own nodes and marks. Content upgraded from Vizy 3 with a custom button that set `style` loses that styling on the front end, so use a class, a node or mark template, or the `modifyTag` event instead. Text styles, layouts and custom extensions aren’t affected.
+- Vizy no longer outputs a `srcset` attribute saved on an image. One added by a node template or the `modifyTag` event still works.
 
 ### Fixed
-- Fixed a low-severity content injection vulnerability.
+- Fixed two low-severity content injection vulnerabilities.
 
 ### Security
 

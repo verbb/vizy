@@ -48,6 +48,10 @@ class Image extends Node
 
     public static function resolveAttrs(array $attrs, RenderContext $ctx): array
     {
+        // The image is always the stored asset, so ignore a stored `srcset` as well as a stored `src`.
+        // Events and templates can still add one.
+        unset($attrs['srcset']);
+
         $siteId = Link::resolveSiteId($attrs, $ctx->siteId);
         $assetUid = $attrs['assetUid'] ?? null;
         $asset = null;
