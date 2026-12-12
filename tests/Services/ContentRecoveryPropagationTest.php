@@ -256,3 +256,21 @@ it('keeps one whole prior state per save within automatic retention on multiple 
         range(2, 11),
     ));
 });
+
+it('can undo recovery when one site had a cleared placement', function() {
+    $schema = recoveryPropagationSchema(Field::TRANSLATION_METHOD_SITE);
+    [$siteA, $siteB] = $schema['sites'];
+    [$entry] = recoveryPropagationEntry($schema, 'Return to cleared content');
+    $entry = Entry::find()->id($entry->id)->siteId($siteA->id)->one();
+    $entry->setFieldValue($schema['field']->handle, null);
+    expect(Craft::$app->getElements()->saveElement($entry, true, false))->toBeTrue();
+
+    $recovery = \verbb\vizy\Vizy::$plugin->getContentRecovery();
+    $recovery->restore((int)$recovery->records($entry->id)[0]['id']);
+    expect(recoveryPropagationCurrent($schema, $entry->id)[$siteA->id])->toBe('Original A');
+    $recovery->restore((int)$recovery->records($entry->id)[0]['id']);
+    expect(recoveryPropagationCurrent($schema, $entry->id))->toBe([
+        (int)$siteA->id => null,
+        (int)$siteB->id => 'Original B',
+    ]);
+});

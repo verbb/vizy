@@ -48,13 +48,13 @@ final class ContentRecovery extends Component
     // Public Methods
     // =========================================================================
 
-    public function capture(ElementInterface $owner, VizyField $field, string $reason = 'owner-save'): ?int
+    public function capture(ElementInterface $owner, VizyField $field, string $reason = 'owner-save', array $includeEmptySiteIds = []): ?int
     {
         if ($this->_restoring || !$owner->id || $owner instanceof \verbb\vizy\elements\Block) {
             return null;
         }
 
-        $snapshot = $this->snapshot($owner, $field);
+        $snapshot = $this->snapshot($owner, $field, includeEmptySiteIds: $includeEmptySiteIds);
 
         if ($snapshot['sites'] === []) {
             return null;
@@ -238,18 +238,29 @@ final class ContentRecovery extends Component
     }
 
     /** Reads storage directly, including disabled rows, trash and every locale. */
-    public function snapshot(ElementInterface $owner, VizyField $field, bool $lock = false): array
+    public function snapshot(ElementInterface $owner, VizyField $field, bool $lock = false, array $includeEmptySiteIds = []): array
     {
         $placement = FieldPlacements::uid($owner, $field);
         $rootDocumentKey = AnchorDocuments::key($owner, $field);
         $sites = [];
+        $version = 1;
         $references = [];
         $fallbackBlocks = [];
 
         foreach ($this->_rows(Table::ELEMENTS_SITES, ['elementId' => $owner->id], $lock) as $row) {
             $content = $this->_decode($row['content']);
 
-            if ($placement === null || !array_key_exists($placement, $content)) {
+            if ($placement === null) {
+                continue;
+            }
+
+            if (!array_key_exists($placement, $content)) {
+                // A restore can displace an empty placement on any of its target sites.
+                if (in_array((int)$row['siteId'], $includeEmptySiteIds, true)) {
+                    $sites[] = ['siteId' => (int)$row['siteId']];
+                    $version = 2;
+                }
+
                 continue;
             }
 
@@ -355,7 +366,7 @@ final class ContentRecovery extends Component
         }
 
         return [
-            'version' => 1, 'ownerId' => (int)$owner->id, 'ownerUid' => $owner->uid,
+            'version' => $version, 'ownerId' => (int)$owner->id, 'ownerUid' => $owner->uid,
             'ownerClass' => $owner::class, 'fieldUid' => $field->uid, 'placementUid' => $placement,
             'sites' => $sites, 'references' => array_keys($references), 'tables' => $tables, 'schema' => $schema,
         ];
@@ -559,7 +570,7 @@ final class ContentRecovery extends Component
 
         $snapshot = Json::decode($record['snapshotJson']);
 
-        if (($snapshot['version'] ?? null) !== 1 || !hash_equals($record['snapshotHash'], $this->hash($snapshot))) {
+        if (!in_array($snapshot['version'] ?? null, [1, 2], true) || !hash_equals($record['snapshotHash'], $this->hash($snapshot))) {
             throw new RuntimeException('The recovery record is corrupt or uses an unsupported format.');
         }
 
@@ -576,7 +587,7 @@ final class ContentRecovery extends Component
             $this->_rows(Table::ELEMENTS, ['id' => $owner->id], true);
             $this->snapshot($owner, $field, true);
             // Keep the state being replaced, so restoration itself is reversible.
-            $this->capture($owner, $field, 'before-restore');
+            $this->capture($owner, $field, 'before-restore', array_column($snapshot['sites'], 'siteId'));
             $this->_restoring = true;
             $tables = $snapshot['tables'];
             $ids = array_column($tables[Table::ELEMENTS], 'id');
@@ -655,11 +666,19 @@ final class ContentRecovery extends Component
                 }
 
                 $content = $this->_decode($raw);
-                $content[$snapshot['placementUid']] = $site['value'];
-                Craft::$app->getDb()->createCommand()->update(Table::ELEMENTS_SITES, ['content' => $content], $where)->execute();
+                $placement = $snapshot['placementUid'];
+                $present = array_key_exists('value', $site);
+
+                if ($present) {
+                    $content[$placement] = $site['value'];
+                } else {
+                    unset($content[$placement]);
+                }
+
+                Craft::$app->getDb()->createCommand()->update(Table::ELEMENTS_SITES, ['content' => $content ?: null], $where)->execute();
                 $stored = $this->_decode((new Query())->select('content')->from(Table::ELEMENTS_SITES)->where($where)->scalar());
 
-                if ($stored[$snapshot['placementUid']] !== $site['value']) {
+                if (array_key_exists($placement, $stored) !== $present || ($stored[$placement] ?? null) !== ($site['value'] ?? null)) {
                     throw new RuntimeException('The restored document did not match its recovery record.');
                 }
             }

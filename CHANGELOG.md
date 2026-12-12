@@ -15,6 +15,7 @@
 - Fixed fields upgraded from Vizy 3 failing to save with “New or changed node … is not enabled by Editor Config” when they contained an image that doesn’t match an asset, or other unsupported content that Vizy keeps unchanged.
 - Fixed HTML imports losing the second and later readings of a ruby element that contains several, such as `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>`. Neighbouring characters with the same reading are still combined under one reading, which the import now reports.
 - Fixed Craft’s search still matching a Vizy field’s replaced content, and not its restored content, after restoring the field with `vizy/recovery/restore`.
+- Fixed restoring a Vizy field that had been cleared not keeping a recovery record of its empty state, so the restore couldn’t be undone.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security
