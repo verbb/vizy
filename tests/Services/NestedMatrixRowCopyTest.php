@@ -2,11 +2,13 @@
 
 declare(strict_types=1);
 
+use craft\base\Field;
 use craft\elements\Entry;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
 use Tests\Support\Fixtures\AssetSpikeFixture;
 use Tests\Support\Fixtures\MatrixSupportFixture;
+use Tests\Support\Fixtures\VizyFixtureFactory;
 use Tests\Support\WebControllerHarness;
 use verbb\vizy\Vizy;
 
@@ -492,3 +494,142 @@ it('keeps fields the CP did not post on entries of a Matrix field in a row, edit
         ->and($values($owner))->toBe([['Nested A', 'Nested A body'], ['Nested B', 'Nested B body']])
         ->and($values($f->reload(Craft::$app->getDrafts()->applyDraft($draft))))->toBe([['Nested A', 'Nested A body'], ['Nested B edited', 'Nested B body']]);
 })->with(['without their Vizy content' => false, 'with their Vizy content' => true]);
+
+/**
+ * An entry with a Matrix Block whose row has two entries in its own Matrix field. The first is enabled,
+ * and its Vizy field holds a Matrix Block with the row "Deep" when `$deep` is set. The second is disabled.
+ */
+function nestedCopyEntries(MatrixSupportFixture $f, bool $deep): Entry
+{
+    $f->innerVizy->blockTypePickerGroups = [['name' => 'Content', 'blockTypeUids' => [$f->blockType->uid]]];
+    expect(Craft::$app->getFields()->saveField($f->innerVizy))->toBeTrue();
+    Craft::$app->getFields()->refreshFields();
+    expect(Craft::$app->getFields()->saveLayout($f->innerType->getFieldLayout()))->toBeTrue();
+    Craft::$app->getEntries()->refreshEntryTypes();
+
+    $body = $deep
+        ? Json::encode(['type' => 'doc', 'attrs' => ['schemaVersion' => 2], 'content' => [$f->block(StringHelper::UUID(), nestedCopyRows($f, ['Deep']))]])
+        : nestedCopyText('Body');
+    $nested = [
+        StringHelper::UUID() => ['type' => $f->innerType->handle, 'enabled' => '1', 'fields' => [$f->text->handle => 'Nested', $f->innerVizy->handle => $body]],
+        StringHelper::UUID() => ['type' => $f->innerType->handle, 'enabled' => '', 'fields' => [$f->text->handle => 'Disabled']],
+    ];
+    $rows = nestedCopyRows($f, ['Outer']);
+    $rows['entries'][$rows['sortOrder'][0]]['fields'][$f->nestedMatrix->handle] = [
+        'entries' => array_combine(array_map(static fn(string $key) => "uid:{$key}", array_keys($nested)), $nested),
+        'sortOrder' => array_keys($nested),
+    ];
+
+    return $f->save([$f->block(StringHelper::UUID(), $rows)]);
+}
+
+/** The entries in the Matrix field of the first row of an entry's first Block, as stored. */
+function nestedCopyEntryRows(MatrixSupportFixture $f, Entry $owner): array
+{
+    $document = $owner->getFieldValue($f->field->handle);
+    $row = $document->blockElement($document->blocks(null)[0])->getFieldValue($f->matrix->handle)->all()[0];
+
+    return Entry::find()->ownerId($row->id)->fieldId($f->nestedMatrix->id)->siteId($row->siteId)->status(null)
+        ->revisions($owner->getIsRevision() ? null : false)->orderBy(['sortOrder' => SORT_ASC])->all();
+}
+
+/** Each entry's label, whether it's enabled, and the labels of the Matrix rows in its Vizy field. */
+function nestedCopyEntryState(MatrixSupportFixture $f, Entry $owner): array
+{
+    return array_map(static function(Entry $entry) use ($f): array {
+        $document = $entry->getFieldValue($f->innerVizy->handle);
+        $block = $document?->blocks(null)[0] ?? null;
+
+        return [
+            $entry->getFieldValue($f->text->handle),
+            $entry->enabled,
+            $block ? nestedCopyLabels($f, $document->blockElement($block)->getFieldValue($f->matrix->handle)->all()) : [],
+        ];
+    }, nestedCopyEntryRows($f, $owner));
+}
+
+it('copies a Matrix Block in the Vizy field of an entry in a row\'s own Matrix field, and disabled entries', function(string $copy, bool $deep) {
+    $f = new MatrixSupportFixture(nested: true, nestedVizy: true);
+    $owner = nestedCopyEntries($f, $deep);
+    $expected = [['Nested', true, $deep ? ['Deep'] : []], ['Disabled', false, []]];
+    expect(nestedCopyEntryState($f, $owner))->toBe($expected);
+
+    if ($copy === 'duplicate') {
+        $target = $f->reload(Craft::$app->getElements()->duplicateElement($owner));
+    } elseif (str_contains($copy, 'revision')) {
+        $revisionId = Craft::$app->getRevisions()->createRevision($owner, Craft::$app->getUser()->getId(), force: true);
+        $target = Entry::find()->id($revisionId)->revisions()->status(null)->one();
+    } else {
+        $target = $f->reload(Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId()));
+    }
+
+    expect(nestedCopyEntryState($f, $target))->toBe($expected)
+        ->and(array_intersect(nestedCopyIds(nestedCopyEntryRows($f, $target)), nestedCopyIds(nestedCopyEntryRows($f, $owner))))->toBe([]);
+
+    if ($copy === 'published draft') {
+        expect(nestedCopyEntryState($f, $f->reload(Craft::$app->getDrafts()->applyDraft($target))))->toBe($expected);
+    }
+
+    if ($copy === 'restored revision') {
+        $changed = $f->save([$f->block($owner->getFieldValue($f->field->handle)->blocks(null)[0]->uid(), nestedCopyRows($f, ['Replaced']))], $f->reload($owner));
+        expect(nestedCopyEntryState($f, $changed))->toBe([]);
+        Craft::$app->getRevisions()->revertToRevision($target, Craft::$app->getUser()->getId());
+    }
+
+    expect(nestedCopyEntryState($f, $f->reload($owner)))->toBe($expected);
+})->with(['draft', 'published draft', 'duplicate', 'revision', 'restored revision'])->with(['with a Matrix Block' => true, 'without one' => false]);
+
+it('copies each site\'s content of entries in a row\'s own Matrix field', function(string $copy, bool $deep) {
+    [$siteA, $siteB] = VizyFixtureFactory::ensureSites(2);
+    $f = new MatrixSupportFixture(nested: true, nestedVizy: true, fieldTranslationMethod: Field::TRANSLATION_METHOD_NONE);
+    $owner = nestedCopyEntries($f, $deep);
+    $onSite = static fn(Entry $entry, int $siteId): Entry => Entry::find()->id($entry->id)->siteId($siteId)->status(null)->drafts(null)->provisionalDrafts(null)->one();
+    $translated = nestedCopyEntryRows($f, $onSite($owner, $siteB->id))[0];
+    $translated->setFieldValue($f->text->handle, 'Nested B');
+    expect(Craft::$app->getElements()->saveElement($translated, propagate: false))->toBeTrue();
+
+    $state = static fn(Entry $entry): array => [nestedCopyEntryState($f, $onSite($entry, $siteA->id)), nestedCopyEntryState($f, $onSite($entry, $siteB->id))];
+    $expected = [
+        [['Nested', true, $deep ? ['Deep'] : []], ['Disabled', false, []]],
+        [['Nested B', true, $deep ? ['Deep'] : []], ['Disabled', false, []]],
+    ];
+    expect($state($owner))->toBe($expected);
+    $owner = $f->reload($owner);
+
+    if ($copy === 'duplicate') {
+        expect($state(Craft::$app->getElements()->duplicateElement($owner)))->toBe($expected);
+
+        return;
+    }
+
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId());
+    expect($state($draft))->toBe($expected)
+        ->and($state(Craft::$app->getDrafts()->applyDraft($f->reload($draft))))->toBe($expected);
+})->with(['draft', 'duplicate'])->with(['with a Matrix Block' => true, 'without one' => false]);
+
+it('saves a Matrix Block in the Vizy field of an entry in a row\'s own Matrix field, edited before the page is reloaded', function() {
+    $f = new MatrixSupportFixture(nested: true, nestedVizy: true);
+    $owner = nestedCopyEntries($f, true);
+    $uid = $owner->getFieldValue($f->field->handle)->blocks(null)[0]->uid();
+    $row = $f->rows($uid, $owner)[0];
+    $entries = nestedCopyEntryRows($f, $owner);
+    $document = $entries[0]->getFieldValue($f->innerVizy->handle);
+    $deepRows = $document->blockElement($document->blocks(null)[0])->getFieldValue($f->matrix->handle)->all();
+    $draft = $f->reload(Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true));
+
+    $body = nestedCopyPostedBody($entries[0], $f->innerVizy);
+    $body['content'][0]['attrs']['fieldSlots'][$f->placementUid] = nestedCopyPosted($f->rowType, $deepRows, fn() => [$f->text->handle => 'Deep edited']);
+    $posted = nestedCopyPosted($f->innerType, $entries, fn(Entry $item, int $index) => $index === 0
+        ? [$f->text->handle => 'Nested', $f->innerVizy->handle => Json::encode($body)]
+        : [$f->text->handle => 'Disabled']);
+    $posted['entries']['uid:' . $entries[1]->uid]['enabled'] = '';
+    $draft = nestedCopyPostRows($f, $draft, nestedCopyPosted($f->rowType, [$row], fn() => [
+        $f->text->handle => 'Outer',
+        $f->nestedMatrix->handle => $posted,
+    ]));
+    $edited = [['Nested', true, ['Deep edited']], ['Disabled', false, []]];
+
+    expect(nestedCopyEntryState($f, $draft))->toBe($edited)
+        ->and(nestedCopyEntryState($f, $f->reload($owner)))->toBe([['Nested', true, ['Deep']], ['Disabled', false, []]])
+        ->and(nestedCopyEntryState($f, $f->reload(Craft::$app->getDrafts()->applyDraft($draft))))->toBe($edited);
+});

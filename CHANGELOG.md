@@ -19,6 +19,9 @@
 - Fixed HTML imports splitting a link or other formatting that contains a line break in two.
 - Fixed an Editor Config with the ID `new` opening the New Editor Config form instead of its settings.
 - Fixed the first edit to a Matrix row in a block losing the values of fields the author can’t see or edit, or failing to save, when the row was inside another row’s Vizy field or Matrix field.
+- Fixed entries failing to save in sections with versioning, create drafts or duplicate with “Matrix content for block … could not be resolved”, when a Matrix row in a block had its own Matrix field and an entry in it had a Vizy field with another Matrix block.
+- Fixed disabled entries being lost from a Matrix field inside a Matrix row in a block when creating a draft, publishing, duplicating or restoring a revision.
+- Fixed publishing a draft or duplicating an entry on multi-site installs replacing the translated content of entries in a Matrix field inside a Matrix row in a block with one site’s content.
 - Fixed images on another website being replaced by a local asset with the same file name in content upgraded from Vizy 3. An image URL now only matches an asset on the site’s own domains, its filesystems’ domains or a common CDN, or when the whole path is the same. Other images are kept as unsupported content with their original URL.
 - Fixed content upgraded from Vizy 3 failing to load when it contained a block whose type or field was removed before the upgrade, or two blocks with the same ID. Blocks of a removed type are kept as unsupported content, values for removed fields are kept without being shown, and a repeated block gets its own ID. A repeated block that shares Matrix rows with the first is also kept as unsupported content.
 - Fixed two low-severity content injection vulnerabilities.
