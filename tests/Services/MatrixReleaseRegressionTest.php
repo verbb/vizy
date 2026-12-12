@@ -262,6 +262,53 @@ it('preserves an independent Matrix revision snapshot and restores it after live
     expect($f->rows($uid, $restored)[0]->getFieldValue($f->text->handle))->toBe('Revision content');
 });
 
+it('restores the rows of the revision or draft that brings back a removed block', function() {
+    $user = AssetSpikeFixture::ensureAdminUser();
+    $labels = fn(MatrixSupportFixture $f, string $uid, Entry $owner) => array_map(
+        fn(Entry $row) => $row->getFieldValue($f->text->handle),
+        $f->rows($uid, $owner),
+    );
+    $edit = function(MatrixSupportFixture $f, string $uid, Entry $owner, string $label): void {
+        $row = $f->rows($uid, $owner)[0];
+        $row->setFieldValue($f->text->handle, $label);
+        expect(Craft::$app->getElements()->saveElement($row))->toBeTrue();
+    };
+
+    // Reverting to a revision made before the live rows changed.
+    $f = new MatrixSupportFixture();
+    $uid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, $f->payload(['Original', 'Second']))]);
+    $revisionId = Craft::$app->getRevisions()->createRevision($owner, $user->id, force: true);
+    $edit($f, $uid, $owner, 'Edited');
+    $f->save([], $owner);
+    $revision = Entry::find()->id($revisionId)->siteId($owner->siteId)->revisions()->status(null)->one();
+    $reverted = Craft::$app->getRevisions()->revertToRevision($revision, $user->id);
+    expect($labels($f, $uid, $reverted))->toBe(['Original', 'Second']);
+
+    // Publishing a draft after the live rows changed and the live block was removed.
+    $f = new MatrixSupportFixture();
+    $uid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, $f->payload(['Original']))]);
+    $draft = Craft::$app->getDrafts()->createDraft($owner, $user->id);
+    $draft = Entry::find()->id($draft->id)->siteId($owner->siteId)->drafts()->status(null)->one();
+    $f->save([$f->block($uid, $f->payload(['Draft edited']))], $draft);
+    $edit($f, $uid, $owner, 'Live last');
+    $f->save([], $owner);
+    $draft = Entry::find()->id($draft->id)->siteId($owner->siteId)->drafts()->status(null)->one();
+    $published = Craft::$app->getDrafts()->applyDraft($draft);
+    expect($labels($f, $uid, $published))->toBe(['Draft edited']);
+
+    // Undoing the removal has no other source, so the rows removed with the block come back.
+    $f = new MatrixSupportFixture();
+    $uid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, $f->payload(['Original']))]);
+    Craft::$app->getRevisions()->createRevision($owner, $user->id, force: true);
+    $edit($f, $uid, $owner, 'Edited');
+    $f->save([], $owner);
+    $undone = $f->save([$f->block($uid)], $owner);
+    expect($labels($f, $uid, $undone))->toBe(['Edited']);
+});
+
 it('retains pending Matrix JSON and rolls back partial writes when a nested row save throws', function() {
     $f = new MatrixSupportFixture();
     $uid = StringHelper::UUID();

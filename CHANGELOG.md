@@ -9,6 +9,7 @@
 ### Fixed
 - Fixed Checkboxes and Multi-select fields inside blocks saving only the last selected option. The same problem affected fields that hold several values inside Matrix rows in a block, such as Entries and Assets fields, which lost all but the last value when anything in the row was edited.
 - Fixed the order of Table field rows inside blocks not being saved.
+- Fixed reverting to a revision, or publishing a draft, restoring the wrong Matrix rows in a block that had since been removed from the entry. The block came back with the rows it had when it was removed.
 - Fixed fields upgraded from Vizy 3 failing to save with “New or changed node … is not enabled by Editor Config” when they contained an image that doesn’t match an asset, or other unsupported content that Vizy keeps unchanged.
 - Fixed two low-severity content injection vulnerabilities.
 

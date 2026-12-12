@@ -179,6 +179,14 @@ final class MatrixPersistence extends Component
             )
             : null;
 
+        // A removed block's anchor comes back with the rows it had when it was removed.
+        $isRestoring = !$priorAnchor && Vizy::$plugin->getAnchors()->hasRemovedAnchor(
+            $owner,
+            $vizyField,
+            $block->uid(),
+            $documentKey,
+        );
+
         $layout = $block->blockType()?->getFieldLayout();
         $anchor = Vizy::$plugin->getAnchors()->ensureAnchor(
             $owner,
@@ -205,9 +213,10 @@ final class MatrixPersistence extends Component
         if (!$hasRawValue) {
             // Publishing a persisted draft/revision must copy its snapshot over
             // the existing canonical anchor, even when no Matrix POST is present.
+            // A new anchor already has the snapshot, from `ensureAnchor()`.
             $sourceOwner = $owner->duplicateOf;
 
-            if ($priorAnchor && $sourceOwner && $sourceOwner->id !== $owner->id) {
+            if (($priorAnchor || $isRestoring) && $sourceOwner && $sourceOwner->id !== $owner->id) {
                 $source = Vizy::$plugin->getAnchors()->getAnchor($sourceOwner, $vizyField, $block->uid(), null, $documentKey);
 
                 if ($source) {

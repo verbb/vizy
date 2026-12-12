@@ -169,6 +169,26 @@ class Anchors extends Component
     }
 
     /**
+     * Whether a block that was removed from this owner left an anchor that
+     * `ensureAnchor()` restores when the block comes back.
+     */
+    public function hasRemovedAnchor(
+        ElementInterface $parentOwner,
+        VizyField $vizyField,
+        string $blockInstanceId,
+        ?string $documentKey = null,
+    ): bool {
+        $record = MatrixAnchorRecord::findOne([
+            'parentOwnerId' => (int)$parentOwner->id,
+            'vizyFieldId' => $vizyField->id,
+            'blockInstanceId' => $blockInstanceId,
+            'documentKey' => $documentKey ?? '',
+        ]);
+
+        return $record && MatrixAnchor::find()->id($record->id)->site('*')->status(null)->trashed()->exists();
+    }
+
+    /**
      * Find the saved row a draft's Matrix row was submitted from.
      *
      * A draft's anchor holds independent rows with no canonical or duplicate link,
