@@ -755,7 +755,32 @@ final class EditorManifests extends Component
             }
         }
 
-        return 'shape:' . hash('sha256', $this->_stableJson($node));
+        return 'shape:' . hash('sha256', $this->_stableJson($this->_withoutNullAttrs($node)));
+    }
+
+    /**
+     * A node as the editor saves it, which is without its null attributes.
+     *
+     * Vizy 3 stored every attribute a node declared, so comparing those as stored would report
+     * unchanged content as new. See `dropNullAttrs()` in the editor's `transport/opaque.ts`.
+     */
+    private function _withoutNullAttrs(array $node): array
+    {
+        if (is_array($node['attrs'] ?? null)) {
+            $node['attrs'] = array_filter($node['attrs'], static fn(mixed $value): bool => $value !== null);
+
+            if (!$node['attrs']) {
+                unset($node['attrs']);
+            }
+        }
+
+        foreach (['content', 'marks'] as $key) {
+            if (is_array($node[$key] ?? null)) {
+                $node[$key] = array_map(fn(mixed $child): mixed => is_array($child) ? $this->_withoutNullAttrs($child) : $child, $node[$key]);
+            }
+        }
+
+        return $node;
     }
 
     private function _stableJson(array $value): string
