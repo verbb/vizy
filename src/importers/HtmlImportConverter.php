@@ -802,7 +802,7 @@ final class HtmlImportConverter
         if ($tag === 'br') {
             $this->_diagnoseDiscardedAttributes($node);
 
-            return [['type' => 'hardBreak']];
+            return [['type' => 'hardBreak', ...($marks === [] ? [] : ['marks' => $marks])]];
         }
 
         if ($tag === 'img') {

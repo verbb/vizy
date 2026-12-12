@@ -16,6 +16,7 @@
 - Fixed HTML imports losing the second and later readings of a ruby element that contains several, such as `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>`. Neighbouring characters with the same reading are still combined under one reading, which the import now reports.
 - Fixed Craft’s search still matching a Vizy field’s replaced content, and not its restored content, after restoring the field with `vizy/recovery/restore`.
 - Fixed restoring a Vizy field that had been cleared not keeping a recovery record of its empty state, so the restore couldn’t be undone.
+- Fixed HTML imports splitting a link or other formatting that contains a line break in two.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

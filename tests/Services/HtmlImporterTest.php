@@ -51,6 +51,17 @@ it('converts supported HTML into a canonical document for the destination field'
         ->and($content[4]['content'][0]['content'][0]['type'])->toBe('tableHeader');
 });
 
+it('keeps a line break inside its enclosing link when importing HTML', function() {
+    $field = VizyFixtureFactory::vizyField();
+    $html = '<p><a href="/guide">Read<br>more</a><br>Today</p>';
+    $result = Vizy::$plugin->getHtmlImporter()->convert($html, $field, new HtmlImportOptions(strict: true));
+    $content = $result->document()->content()->nodes()[0]['content'];
+
+    expect($content[1])->toBe(['type' => 'hardBreak', 'marks' => $content[0]['marks']])
+        ->and($content[3])->toBe(['type' => 'hardBreak'])
+        ->and((string)$result->document()->render())->toBe($html);
+});
+
 it('imports list items that start with a block as editable list items', function(string $item, string $blockType) {
     $field = VizyFixtureFactory::vizyField();
 
