@@ -194,18 +194,19 @@ class Anchors extends Component
      * A draft's anchor holds independent rows with no canonical or duplicate link,
      * which keep their saved rows' UIDs. That UID is only trusted inside the same
      * block of the owner's own source, never by lookup alone, so a row and token
-     * borrowed from another element don't resolve here.
+     * borrowed from another element don't resolve here. Rows nested in another
+     * row resolve through the row that holds them, unless `$nested` is false.
      */
-    public function getSourceRow(ElementInterface $row, ?MatrixAnchor $anchor = null): ?Entry
+    public function getSourceRow(ElementInterface $row, ?MatrixAnchor $anchor = null, bool $nested = true): ?Entry
     {
-        $sourceAnchor = $this->_sourceAnchor($row, $anchor);
+        $source = $nested ? $this->_sourceRowOwner($row, $anchor) : $this->_sourceAnchor($row, $anchor, false);
 
-        if (!$sourceAnchor) {
+        if (!$source) {
             return null;
         }
 
         return Entry::find()
-            ->ownerId($sourceAnchor->id)
+            ->ownerId($source->id)
             ->fieldId($row->fieldId)
             ->uid($row->uid)
             ->siteId($row->siteId)
@@ -223,7 +224,7 @@ class Anchors extends Component
      */
     public function getSourceRows(ElementInterface $row, ?MatrixAnchor $anchor = null): array
     {
-        $sourceAnchor = $this->_sourceAnchor($row, $anchor);
+        $sourceAnchor = $this->_sourceAnchor($row, $anchor, false);
 
         if (!$sourceAnchor) {
             return [];
@@ -973,7 +974,20 @@ class Anchors extends Component
     // Private Methods
     // =========================================================================
 
-    private function _sourceAnchor(ElementInterface $row, ?MatrixAnchor $anchor): ?MatrixAnchor
+    /**
+     * What owns the saved row a draft's row was copied from: the source block's anchor, or the source row for
+     * an entry of a Matrix field on that row.
+     */
+    private function _sourceRowOwner(ElementInterface $row, ?MatrixAnchor $anchor): MatrixAnchor|Entry|null
+    {
+        if (!$anchor && $row instanceof Entry && $row->fieldId && $row->uid && ($owner = $row->getOwner()) instanceof Entry) {
+            return $this->getSourceRow($owner);
+        }
+
+        return $this->_sourceAnchor($row, $anchor, true);
+    }
+
+    private function _sourceAnchor(ElementInterface $row, ?MatrixAnchor $anchor, bool $nested): ?MatrixAnchor
     {
         if (!$row instanceof Entry || !$row->fieldId || !$row->uid) {
             return null;
@@ -998,7 +1012,10 @@ class Anchors extends Component
             return null;
         }
 
-        $sourceOwner = $parent->duplicateOf ?? ($parent->getIsDerivative() ? $parent->getCanonical() : null);
+        $sourceOwner = $parent->duplicateOf
+            ?? ($parent->getIsDerivative() ? $parent->getCanonical() : null)
+            // A row that holds this block has no link to its own source either.
+            ?? ($nested ? $this->getSourceRow($parent) : null);
 
         if (!$sourceOwner || $sourceOwner->id === $parent->id) {
             return null;

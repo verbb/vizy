@@ -266,3 +266,229 @@ it('saves a later post of a row whose Vizy field holds a Matrix Block when the d
         ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $draft, $uid, $innerUid)))->toBe(['Inner A'])
         ->and(nestedCopyLabels($f, nestedCopyInnerRows($f, $owner, $uid, $innerUid)))->toBe(['Inner A']);
 });
+
+/** A stored Vizy document with one paragraph. */
+function nestedCopyText(string $text): string
+{
+    return Json::encode([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => 2],
+        'content' => [['type' => 'paragraph', 'content' => [['type' => 'text', 'text' => $text]]]],
+    ]);
+}
+
+function nestedCopyBody(Entry $row, \verbb\vizy\fields\VizyField $field): ?string
+{
+    return $row->getFieldValue($field->handle)->toArray()['content'][0]['content'][0]['text'] ?? null;
+}
+
+/** A row's Vizy content as the CP posts it, naming the row it was rendered from. */
+function nestedCopyPostedBody(Entry $row, \verbb\vizy\fields\VizyField $field): array
+{
+    $body = $row->getFieldValue($field->handle)->toArray();
+    $body['attrs']['_storageToken'] = Vizy::$plugin->getContentVersions()->issue($row, $field);
+
+    return $body;
+}
+
+/** Matrix rows as the CP posts them, keyed by the UIDs of the rows the form was rendered from. */
+function nestedCopyPosted(\craft\models\EntryType $type, array $rows, callable $fields): array
+{
+    $entries = [];
+
+    foreach ($rows as $index => $row) {
+        $entries['uid:' . $row->uid] = ['type' => $type->handle, 'enabled' => '1', 'fields' => $fields($row, $index)];
+    }
+
+    return ['entries' => $entries, 'sortOrder' => array_map(static fn(Entry $row) => $row->uid, $rows)];
+}
+
+function nestedCopyPostRows(MatrixSupportFixture $f, Entry $draft, array $posted): Entry
+{
+    $document = $draft->getFieldValue($f->field->handle)->toArray();
+    $document['content'][0]['attrs']['fieldSlots'][$f->placementUid] = $posted;
+    nestedCopyPost($draft, $f->field, $document);
+
+    return $f->reload($draft);
+}
+
+/** An entry whose row holds a Matrix Block with inner rows that each have a label and Vizy text. */
+function nestedCopyInnerBodies(MatrixSupportFixture $f, string $uid, string $innerUid, array $labels): Entry
+{
+    $rows = nestedCopyRows($f, $labels);
+
+    foreach ($labels as $index => $label) {
+        $rows['entries'][$rows['sortOrder'][$index]]['fields'][$f->rowVizy->handle] = nestedCopyText("{$label} body");
+    }
+
+    $outer = nestedCopyRows($f, ['Outer']);
+    $outer['entries'][$outer['sortOrder'][0]]['fields'][$f->rowVizy->handle] = Json::encode([
+        'type' => 'doc',
+        'attrs' => ['schemaVersion' => 2],
+        'content' => [$f->block($innerUid, $rows)],
+    ]);
+
+    return $f->save([$f->block($uid, $outer)]);
+}
+
+it('keeps fields the CP did not post on inner rows edited before the page is reloaded', function(bool $laterRequest) {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = nestedCopyInnerBodies($f, $uid, $innerUid, ['Inner A', 'Inner B']);
+    $row = $f->rows($uid, $owner)[0];
+    $inner = nestedCopyInnerRows($f, $owner, $uid, $innerUid);
+    $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true);
+    $values = fn(Entry $entry) => array_map(
+        fn(Entry $item) => [$item->getFieldValue($f->text->handle), nestedCopyBody($item, $f->rowVizy)],
+        nestedCopyInnerRows($f, $entry, $uid, $innerUid),
+    );
+
+    foreach ($laterRequest ? ['Inner B first', 'Inner B edited'] : ['Inner B edited'] as $label) {
+        $body = nestedCopyPostedBody($row, $f->rowVizy);
+        $body['content'][0]['attrs']['fieldSlots'][$f->placementUid] = nestedCopyPosted($f->rowType, $inner, fn(Entry $item, int $index) => [
+            $f->text->handle => $index === 1 ? $label : $item->getFieldValue($f->text->handle),
+        ]);
+        $draft = nestedCopyPostRows($f, $draft, nestedCopyPosted($f->rowType, [$row], fn() => [
+            $f->text->handle => 'Outer',
+            $f->rowVizy->handle => Json::encode($body),
+        ]));
+    }
+
+    expect($values($draft))->toBe([['Inner A', 'Inner A body'], ['Inner B edited', 'Inner B body']])
+        ->and($values($owner))->toBe([['Inner A', 'Inner A body'], ['Inner B', 'Inner B body']]);
+
+    $draftUids = array_map(fn(Entry $item) => $item->uid, nestedCopyInnerRows($f, $draft, $uid, $innerUid));
+    $applied = $f->reload(Craft::$app->getDrafts()->applyDraft($draft));
+
+    // Published rows still get their own identities.
+    expect($values($applied))->toBe([['Inner A', 'Inner A body'], ['Inner B edited', 'Inner B body']])
+        ->and(array_intersect($draftUids, array_map(fn(Entry $item) => $item->uid, nestedCopyInnerRows($f, $applied, $uid, $innerUid))))->toBe([]);
+})->with(['first edit' => false, 'second edit' => true]);
+
+it('keeps inner row fields the author can\'t edit, and ignores values posted for them', function() {
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $f = nestedCopyFixture();
+    $condition = \craft\elements\User::createCondition();
+    $rule = new \craft\elements\conditions\users\AdminConditionRule();
+    $rule->value = true;
+    $condition->setConditionRules([$rule]);
+    $f->rowType->getFieldLayout()->getCustomFieldElements()[0]->setEditCondition($condition);
+    expect(Craft::$app->getEntries()->saveEntryType($f->rowType))->toBeTrue();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $owner = nestedCopyInnerBodies($f, $uid, $innerUid, ['Locked']);
+    $section = Craft::$app->getEntries()->getSectionById($owner->sectionId);
+    $author = new \craft\elements\User([
+        'username' => 'nestedcopy' . StringHelper::randomString(6),
+        'email' => StringHelper::randomString(8) . '@example.test',
+        'active' => true,
+        'pending' => false,
+    ]);
+    expect(Craft::$app->getElements()->saveElement($author))->toBeTrue();
+    Craft::$app->getUserPermissions()->saveUserPermissions($author->id, [
+        'accessCp',
+        'editSite:' . Craft::$app->getSites()->getPrimarySite()->uid,
+        "viewEntries:$section->uid",
+        "viewPeerEntries:$section->uid",
+        "saveEntries:$section->uid",
+        "savePeerEntries:$section->uid",
+    ]);
+    $row = $f->rows($uid, $owner)[0];
+    $inner = nestedCopyInnerRows($f, $owner, $uid, $innerUid);
+    Craft::$app->getUser()->setIdentity($author);
+
+    try {
+        $draft = Craft::$app->getDrafts()->createDraft($f->reload($owner), $author->id, provisional: true);
+        $body = nestedCopyPostedBody($row, $f->rowVizy);
+        $body['content'][0]['attrs']['fieldSlots'][$f->placementUid] = nestedCopyPosted($f->rowType, $inner, function(Entry $item) use ($f) {
+            $innerBody = nestedCopyPostedBody($item, $f->rowVizy);
+            $innerBody['content'][0]['content'][0]['text'] = 'Edited body';
+
+            return [$f->text->handle => 'Forged', $f->rowVizy->handle => Json::encode($innerBody)];
+        });
+        $draft = nestedCopyPostRows($f, $draft, nestedCopyPosted($f->rowType, [$row], fn() => [$f->rowVizy->handle => Json::encode($body)]));
+    } finally {
+        Craft::$app->getUser()->setIdentity($admin);
+    }
+
+    $saved = nestedCopyInnerRows($f, $draft, $uid, $innerUid)[0];
+
+    expect($saved->getFieldValue($f->text->handle))->toBe('Locked')
+        ->and(nestedCopyBody($saved, $f->rowVizy))->toBe('Edited body')
+        ->and(nestedCopyLabels($f, $f->rows($uid, $draft)))->toBe(['Outer']);
+})->skip(fn() => version_compare(Craft::$app->getVersion(), '5.12.0', '<'), 'Craft applies field conditions to posted nested entries from 5.12.');
+
+it('saves rows nested three Matrix rows deep, edited before the page is reloaded', function() {
+    $f = nestedCopyFixture();
+    $uid = StringHelper::UUID();
+    $innerUid = StringHelper::UUID();
+    $deepUid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, nestedCopyRows($f, [['Outer', $innerUid, [['Inner', $deepUid, ['Deep A', 'Deep B']]]]]))]);
+    $row = $f->rows($uid, $owner)[0];
+    $inner = nestedCopyInnerRows($f, $owner, $uid, $innerUid)[0];
+    $deep = function(Entry $innerRow) use ($f, $deepUid): array {
+        $document = $innerRow->getFieldValue($f->rowVizy->handle);
+
+        return $document->blockElement($document->findBlock($deepUid))->getFieldValue($f->matrix->handle)->all();
+    };
+    $deepRows = $deep($inner);
+    $draft = $f->reload(Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true));
+
+    $innerBody = nestedCopyPostedBody($inner, $f->rowVizy);
+    $innerBody['content'][0]['attrs']['fieldSlots'][$f->placementUid] = nestedCopyPosted($f->rowType, $deepRows, fn(Entry $item, int $index) => [
+        $f->text->handle => $index === 1 ? 'Deep B edited' : 'Deep A',
+    ]);
+    $body = nestedCopyPostedBody($row, $f->rowVizy);
+    $body['content'][0]['attrs']['fieldSlots'][$f->placementUid] = nestedCopyPosted($f->rowType, [$inner], fn() => [
+        $f->text->handle => 'Inner',
+        $f->rowVizy->handle => Json::encode($innerBody),
+    ]);
+    $draft = nestedCopyPostRows($f, $draft, nestedCopyPosted($f->rowType, [$row], fn() => [
+        $f->text->handle => 'Outer',
+        $f->rowVizy->handle => Json::encode($body),
+    ]));
+
+    expect(nestedCopyLabels($f, $deep(nestedCopyInnerRows($f, $draft, $uid, $innerUid)[0])))->toBe(['Deep A', 'Deep B edited'])
+        ->and(nestedCopyLabels($f, $deep(nestedCopyInnerRows($f, $owner, $uid, $innerUid)[0])))->toBe(['Deep A', 'Deep B']);
+});
+
+it('keeps fields the CP did not post on entries of a Matrix field in a row, edited before the page is reloaded', function(bool $withBody) {
+    $f = new MatrixSupportFixture(nested: true, nestedVizy: true);
+    $uid = StringHelper::UUID();
+    $nested = [];
+
+    foreach (['Nested A', 'Nested B'] as $label) {
+        $nested[StringHelper::UUID()] = ['type' => $f->innerType->handle, 'enabled' => '1', 'fields' => [
+            $f->text->handle => $label,
+            $f->innerVizy->handle => nestedCopyText("{$label} body"),
+        ]];
+    }
+
+    $rows = nestedCopyRows($f, ['Outer']);
+    $rows['entries'][$rows['sortOrder'][0]]['fields'][$f->nestedMatrix->handle] = [
+        'entries' => array_combine(array_map(static fn(string $key) => "uid:{$key}", array_keys($nested)), $nested),
+        'sortOrder' => array_keys($nested),
+    ];
+    $owner = $f->save([$f->block($uid, $rows)]);
+    $row = $f->rows($uid, $owner)[0];
+    $nestedRows = fn(Entry $entry) => $f->rows($uid, $entry)[0]->getFieldValue($f->nestedMatrix->handle)->all();
+    $values = fn(Entry $entry) => array_map(
+        fn(Entry $item) => [$item->getFieldValue($f->text->handle), nestedCopyBody($item, $f->innerVizy)],
+        $nestedRows($entry),
+    );
+    $canonical = $nestedRows($owner);
+    $draft = $f->reload(Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), provisional: true));
+
+    $draft = nestedCopyPostRows($f, $draft, nestedCopyPosted($f->rowType, [$row], fn() => [
+        $f->text->handle => 'Outer',
+        $f->nestedMatrix->handle => nestedCopyPosted($f->innerType, $canonical, fn(Entry $item, int $index) => array_filter([
+            $f->text->handle => $index === 1 ? 'Nested B edited' : 'Nested A',
+            $f->innerVizy->handle => $withBody ? Json::encode(nestedCopyPostedBody($item, $f->innerVizy)) : null,
+        ])),
+    ]));
+
+    expect($values($draft))->toBe([['Nested A', 'Nested A body'], ['Nested B edited', 'Nested B body']])
+        ->and($values($owner))->toBe([['Nested A', 'Nested A body'], ['Nested B', 'Nested B body']])
+        ->and($values($f->reload(Craft::$app->getDrafts()->applyDraft($draft))))->toBe([['Nested A', 'Nested A body'], ['Nested B edited', 'Nested B body']]);
+})->with(['without their Vizy content' => false, 'with their Vizy content' => true]);

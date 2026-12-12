@@ -18,6 +18,7 @@
 - Fixed restoring a Vizy field that had been cleared not keeping a recovery record of its empty state, so the restore couldn’t be undone.
 - Fixed HTML imports splitting a link or other formatting that contains a line break in two.
 - Fixed an Editor Config with the ID `new` opening the New Editor Config form instead of its settings.
+- Fixed the first edit to a Matrix row in a block losing the values of fields the author can’t see or edit, or failing to save, when the row was inside another row’s Vizy field or Matrix field.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

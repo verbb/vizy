@@ -322,7 +322,8 @@ final class ContentBaselines extends Component
                 return $canonical->id === $owner->id ? null : $this->_persistedBaselineOwner($canonical);
             }
 
-            $source = $owner instanceof Entry ? Vizy::$plugin->getAnchors()->getSourceRow($owner, $this->_rowAnchor($owner)) : null;
+            // Rows nested in another copied row aren't trusted through their source, so they're checked as new.
+            $source = $owner instanceof Entry ? Vizy::$plugin->getAnchors()->getSourceRow($owner, $this->_rowAnchor($owner), false) : null;
 
             // A draft duplicated from another draft carries its rows over from
             // that draft, so a source row is trusted only as far as its owner is.

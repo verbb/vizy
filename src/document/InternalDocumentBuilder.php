@@ -22,6 +22,7 @@ final class InternalDocumentBuilder
     private \Closure $schemaValidator;
     private int $copySequence = 0;
     private ?string $copyKey = null;
+    private bool $keepRowUids = false;
 
 
     // Public Methods
@@ -177,9 +178,10 @@ final class InternalDocumentBuilder
      *
      * @internal Copies of Matrix rows, whose Vizy content can't reference anchors owned by the source row.
      */
-    public function materializeMatrixForIndependentCopy(?string $copyKey = null): self
+    public function materializeMatrixForIndependentCopy(?string $copyKey = null, bool $keepRowUids = false): self
     {
         $this->copyKey = $copyKey;
+        $this->keepRowUids = $keepRowUids;
 
         return $this->_atomic('materializeMatrixForIndependentCopy', null, function(): void {
             $this->working['content'] = $this->_materializeNodes(
@@ -534,6 +536,7 @@ final class InternalDocumentBuilder
                 $field,
                 $anchor,
                 $this->copyKey === null ? null : "{$this->copyKey}/{$oldBlockUid}/{$anchor->id}/{$placement->uid}",
+                $this->keepRowUids,
             );
         }
     }

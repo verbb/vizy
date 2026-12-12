@@ -442,13 +442,14 @@ it('checks stored content in a native Matrix entry inside a Vizy Matrix row of a
     $inner = $f->rows($uid)[0]->getFieldValue($f->nestedMatrix->handle)->status(null)->one();
     draftMatrixStore($inner, $innerBody, [draftMatrixHeading('Inner heading')]);
 
-    // Craft copies the row's own Matrix entries to the draft's row with new
-    // UIDs and no link back, so there's no canonical entry to trust them
-    // through, and their stored content is checked as if it were new.
+    // The draft's copies of the row's own Matrix entries keep their UIDs, so
+    // posted edits reach them, but they aren't trusted through those UIDs, and
+    // their stored content is checked as if it were new.
     $draft = Craft::$app->getDrafts()->createDraft($owner, Craft::$app->getUser()->getId(), 'Nested draft');
     $draftInner = $f->rows($uid, $f->reload($draft))[0]->getFieldValue($f->nestedMatrix->handle)->status(null)->one();
 
-    expect($draftInner->uid)->not->toBe($inner->uid)
+    expect($draftInner->uid)->toBe($inner->uid)
+        ->and($draftInner->id)->not->toBe($inner->id)
         ->and($draftInner->getIsDerivative())->toBeFalse()
         ->and(draftMatrixLiveErrors($draft))->toContain('Validation errors found in one nested entry');
 });

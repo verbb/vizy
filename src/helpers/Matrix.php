@@ -205,7 +205,7 @@ class Matrix
      *
      * The copied rows are new entries with no link to their source, so a Block with Matrix content
      * in a row's Vizy field can't keep referencing the source row's anchor. Those rows are embedded
-     * in the copy instead, at any depth.
+     * in the copy instead, at any depth. They keep their UIDs along with the rows that hold them.
      *
      * Craft saves a copied owner once per site, and each pass copies the rows again. With a `$copyKey`,
      * every pass in the transaction gives a source row the same target UID, so later passes add their
@@ -224,6 +224,10 @@ class Matrix
             }
 
             foreach ($row->getFieldLayout()?->getCustomFields() ?? [] as $rowField) {
+                if ($keepRowUids && $rowField instanceof \craft\fields\Matrix && isset($serialized[$row->id]['fields'][$rowField->handle])) {
+                    $serialized[$row->id]['fields'][$rowField->handle] = self::_keyRowsByUid($rowField, $row, $serialized[$row->id]['fields'][$rowField->handle]);
+                }
+
                 if (!$rowField instanceof VizyField) {
                     continue;
                 }
@@ -233,7 +237,7 @@ class Matrix
                 if ($document instanceof VizyDocument && self::_hasAnchoredBlocks($document)) {
                     $builder = new InternalDocumentBuilder($document, static fn() => true, new DeterministicUidFactory("row-copy:{$row->uid}"));
                     $rowCopyKey = $copyKey === null ? null : $copyKey . '/' . Vizy::$plugin->getAnchors()->copyRowUid($copyKey, $row->uid) . '/' . $rowField->uid;
-                    $serialized[$row->id]['fields'][$rowField->handle] = $builder->materializeMatrixForIndependentCopy($rowCopyKey)->commit()->toArray();
+                    $serialized[$row->id]['fields'][$rowField->handle] = $builder->materializeMatrixForIndependentCopy($rowCopyKey, $keepRowUids)->commit()->toArray();
                 }
             }
         }
@@ -328,6 +332,33 @@ class Matrix
         }
 
         return $next;
+    }
+
+    /**
+     * Key the serialized entries of a Matrix field on a copied row by their UIDs instead of their IDs, at
+     * any depth, so the copies keep those UIDs and a later copy updates them.
+     */
+    private static function _keyRowsByUid(\craft\fields\Matrix $field, Entry $owner, array $serialized): array
+    {
+        $entries = [];
+
+        foreach ($owner->getFieldValue($field->handle)->all() as $entry) {
+            $content = $serialized[$entry->id] ?? null;
+
+            if (!is_array($content)) {
+                continue;
+            }
+
+            foreach ($entry->getFieldLayout()?->getCustomFields() ?? [] as $entryField) {
+                if ($entryField instanceof \craft\fields\Matrix && isset($content['fields'][$entryField->handle])) {
+                    $content['fields'][$entryField->handle] = self::_keyRowsByUid($entryField, $entry, $content['fields'][$entryField->handle]);
+                }
+            }
+
+            $entries['uid:' . $entry->uid] = ['uid' => $entry->uid] + $content;
+        }
+
+        return $entries ? ['entries' => $entries, 'sortOrder' => array_map(static fn(string $key) => substr($key, 4), array_keys($entries))] : [];
     }
 
     private static function _hasAnchoredBlocks(VizyDocument $document): bool
