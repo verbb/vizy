@@ -133,7 +133,10 @@ final class EditorAcknowledgements extends Component
             // First autosave serializes the initial draft copy before applying
             // the submitted edits. Acknowledge only the latest persisted
             // snapshot for this editor, never that intermediate copy.
-            $this->accepted[(string)($metadata['editorId'] ?? '')] = compact('owner', 'field', 'document', 'metadata');
+            $this->accepted[(string)($metadata['editorId'] ?? '')] = [
+                ...compact('owner', 'field', 'document', 'metadata'),
+                'layoutUid' => $owner->getFieldLayout()?->uid,
+            ];
         }
     }
 
@@ -174,6 +177,13 @@ final class EditorAcknowledgements extends Component
 
         foreach ($accepted as $item) {
             if ($draftValidation && !isset($item['committedDraft'])) {
+                continue;
+            }
+
+            // Switching the entry type as the first edit saves a draft copy with the old type, then saves it
+            // again with the new one. That replaces the field this editor belongs to, along with the copy's
+            // Matrix rows, so there's nothing to acknowledge. Craft's response renders the new field.
+            if (!$draftValidation && $item['layoutUid'] !== $item['owner']->getFieldLayout()?->uid) {
                 continue;
             }
 

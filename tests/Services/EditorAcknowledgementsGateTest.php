@@ -7,11 +7,13 @@ use craft\elements\Entry;
 use craft\fieldlayoutelements\CustomField;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
+use craft\models\EntryType;
 use craft\models\FieldLayout;
 use craft\models\FieldLayoutTab;
 use craft\web\Response as WebResponse;
 use Tests\Support\BootstrapTemplates;
 use Tests\Support\Fixtures\AssetSpikeFixture;
+use Tests\Support\Fixtures\MatrixSupportFixture;
 use Tests\Support\Fixtures\VizyFixtureFactory;
 use Tests\Support\WebControllerHarness;
 use verbb\vizy\document\DocumentParser;
@@ -659,3 +661,56 @@ it('returns only committed native draft identity mappings on failed publication'
         }
     });
 })->with([false, true]);
+
+it('keeps a draft whose first edit switches the entry type of an entry with Matrix rows in a block', function() {
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $layout = static function(string $type, array $elements): FieldLayout {
+        $layout = new FieldLayout(['uid' => StringHelper::UUID(), 'type' => $type]);
+        $layout->setTabs([new FieldLayoutTab(['uid' => StringHelper::UUID(), 'layout' => $layout, 'name' => 'Content', 'elements' => $elements])]);
+
+        return $layout;
+    };
+
+    // A field beside the Matrix field makes the block resolve its rows when it's serialized.
+    $f = new MatrixSupportFixture();
+    $f->blockType->setFieldLayout($layout(Block::class, [
+        new CustomField($f->text),
+        new CustomField($f->matrix, ['uid' => $f->placementUid]),
+    ]));
+    expect(Vizy::$plugin->getBlockTypes()->saveBlockType($f->blockType))->toBeTrue();
+
+    $other = new EntryType(['name' => 'Other article', 'handle' => 'otherArticle' . StringHelper::randomString(8)]);
+    $other->setFieldLayout($layout(Entry::class, [new CustomField($f->field)]));
+    expect(Craft::$app->getEntries()->saveEntryType($other))->toBeTrue();
+    $section = Craft::$app->getEntries()->getSectionById($f->owner->sectionId);
+    $section->setEntryTypes([...$section->getEntryTypes(), $other]);
+    expect(Craft::$app->getEntries()->saveSection($section))->toBeTrue();
+
+    $uid = StringHelper::UUID();
+    $owner = $f->save([$f->block($uid, $f->payload(['One', 'Two']))]);
+    $placed = $owner->getFieldLayout()->getFieldByHandle($f->field->handle);
+    $context = Vizy::$plugin->getEditorContexts()->issue($owner, $placed);
+
+    // The same steps as Craft's `elements/save-draft` action when it creates the draft.
+    $draft = WebControllerHarness::withWebRequest([
+        'vizyTransport' => WebControllerHarness::transportMetadata('type-switch-editor', $f->field->uid, $context['token'], 1, 1, 'autosave'),
+    ], 'elements/save-draft', function() use ($owner, $other, $admin) {
+        $draft = Craft::$app->getDb()->transaction(function() use ($owner, $other, $admin) {
+            $draft = Craft::$app->getDrafts()->createDraft($owner, $admin->id, provisional: true);
+            $draft->setAttributesFromRequest(['typeId' => $other->id]);
+            expect(Craft::$app->getElements()->saveElement($draft, false, saveContent: true))->toBeTrue();
+
+            return $draft;
+        });
+        $response = new WebResponse();
+        $response->data = ['success' => true];
+        Vizy::$plugin->getEditorAcknowledgements()->augmentResponse(new Event(['sender' => $response]));
+        expect($response->data)->toBe(['success' => true]);
+
+        return $draft;
+    });
+
+    $rows = $f->rows($uid, $draft);
+    expect($f->reload($draft)->typeId)->toBe($other->id)
+        ->and(array_map(fn(Entry $row) => $row->getFieldValue($f->text->handle), $rows))->toBe(['One', 'Two']);
+});
