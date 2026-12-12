@@ -55,7 +55,7 @@ A node query is useful when content also needs to appear outside the main docume
 {% if callouts %}
     <aside class="article-callouts">
         {% for block in callouts %}
-            <p>{{ block.text }}</p>
+            <p>{{ block.message }}</p>
         {% endfor %}
     </aside>
 {% endif %}

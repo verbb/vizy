@@ -6,10 +6,10 @@ A Block Type template defines the frontend HTML for a structured Vizy Block. Whe
 
 Create these Craft fields in **Settings → Fields**:
 
-- a Plain Text field named **Text** with the handle `text`; and
+- a Plain Text field named **Block Copy** with the handle `blockCopy`.
 - an Assets field named **Image** with the handle `image`, restricted to images and one selection.
 
-In **Settings → Vizy → Block Types**, create **Image & Text** with the handle `imageText`. Add Text and Image to its field layout, then set **Template** to `_vizy/blocks/image-text`.
+In **Settings → Vizy → Block Types**, create **Image & Text** with the handle `imageText`. Add Block Copy and Image to its field layout, then set **Template** to `_vizy/blocks/image-text`.
 
 Block Types are global and can be used by multiple Vizy fields. Open the relevant Vizy field, choose a mode that permits blocks, then add Image & Text to its Block Configuration.
 
@@ -22,7 +22,7 @@ Create `templates/_vizy/blocks/image-text.twig` in the Craft project:
 
 <section class="image-text">
     <div class="image-text__content">
-        {{ block.text }}
+        {{ block.blockCopy }}
     </div>
 
     {% if image %}
@@ -47,7 +47,7 @@ Every Block Type template receives:
 
 | Variable | Value |
 | --- | --- |
-| `block` | The current Vizy Block. Read custom fields from it by handle, such as `block.text` or `block.image`. |
+| `block` | The current Vizy Block. Read custom fields from it by handle, such as `block.blockCopy` or `block.image`. |
 | `type` | The block’s Block Type model, including properties such as `type.name`, `type.handle` and `type.uid`. |
 
 Useful block properties include:
