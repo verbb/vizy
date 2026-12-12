@@ -139,6 +139,38 @@ it('resolves bare Asset URLs pasted into Vizy 3 content and preserves images wit
         ->toBe(['type' => 'vizy3Image', 'attrs' => ['src' => $missing, 'alt' => 'Lost']]);
 });
 
+it('only matches an Asset URL on a host the Asset could have been served from', function() {
+    $asset = migrationPublicAsset();
+    $type = static fn(string $base) => (new Vizy3DocumentAdapter())->convert([['type' => 'image', 'attrs' => [
+        'src' => $base . rawurlencode($asset->filename), 'alt' => 'Pasted',
+    ]]], [])['content'][0];
+    $siteHost = parse_url(Craft::$app->getSites()->getPrimarySite()->getBaseUrl(), PHP_URL_HOST);
+
+    foreach ([
+        'a relative URL' => '/uploads/',
+        'the site' => "https://{$siteHost}/anything/",
+        'the site with www' => "https://www.{$siteHost}/anything/",
+        'the volume' => 'http://EXAMPLE.test/other/',
+        'a transform service' => 'https://client.imgix.net/',
+        'a storage host' => 'https://s3.eu-west-1.amazonaws.com/bucket/uploads/',
+        'an earlier domain with the same path' => 'https://old-domain.example.org/images/',
+    ] as $label => $base) {
+        expect($type($base)['attrs']['assetUid'] ?? null)->toBe($asset->uid, $label);
+    }
+
+    foreach ([
+        'another website' => 'https://www.partner-example.org/wp-content/uploads/2021/03/',
+        'another website’s root' => 'https://www.partner-example.org/',
+        'a host that only ends like a trusted one' => 'https://notimgix.net/',
+        'a trusted host as a subdomain of another' => 'https://imgix.net.partner-example.org/',
+        'a protocol-relative URL' => '//cdn.partner-example.org/a/',
+    ] as $label => $base) {
+        expect($type($base))->toBe(['type' => 'vizy3Image', 'attrs' => [
+            'src' => $base . rawurlencode($asset->filename), 'alt' => 'Pasted',
+        ]], $label);
+    }
+});
+
 it('names the field, element and site when an owner’s Vizy 3 image has no matching Asset', function() {
     $entry = \Tests\Support\Fixtures\VizyFixtureFactory::entry('Legacy image warning owner');
     $src = 'https://example.test/images/unmatched-' . uniqid() . '.jpg';

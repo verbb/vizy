@@ -19,6 +19,7 @@
 - Fixed HTML imports splitting a link or other formatting that contains a line break in two.
 - Fixed an Editor Config with the ID `new` opening the New Editor Config form instead of its settings.
 - Fixed the first edit to a Matrix row in a block losing the values of fields the author can’t see or edit, or failing to save, when the row was inside another row’s Vizy field or Matrix field.
+- Fixed images on another website being replaced by a local asset with the same file name in content upgraded from Vizy 3. An image URL now only matches an asset on the site’s own domains, its filesystems’ domains or a common CDN, or when the whole path is the same. Other images are kept as unsupported content with their original URL.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

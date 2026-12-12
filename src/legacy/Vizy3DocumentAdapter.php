@@ -27,6 +27,26 @@ final class Vizy3DocumentAdapter
 
     private const UNSUPPORTED_IFRAME_TYPE = 'vizy3Iframe';
 
+    /**
+     * Services that deliver a site's own files from a host it doesn't own, matched with their subdomains.
+     */
+    private const ASSET_CDN_HOSTS = [
+        'amazonaws.com',
+        'azureedge.net',
+        'b-cdn.net',
+        'blob.core.windows.net',
+        'cdn.craft.cloud',
+        'cloudfront.net',
+        'cloudinary.com',
+        'digitaloceanspaces.com',
+        'imagekit.io',
+        'imgix.net',
+        'kxcdn.com',
+        'r2.dev',
+        'storage.googleapis.com',
+        'svdcdn.com',
+    ];
+
 
     // Properties
     // =========================================================================
@@ -432,7 +452,8 @@ final class Vizy3DocumentAdapter
     /**
      * V3 accepted pasted `<img>` HTML, so markup copied from a rendered page could store a
      * bare Asset URL (often a CDN transform URL) with no reference or ID. Match the URL path
-     * against Asset paths, and only accept a single unambiguous match.
+     * against Asset paths, and only accept a single unambiguous match. An image on another website
+     * can share its file name with an Asset, so the URL also has to be one the Asset could have had.
      */
     private function _assetIdFromUrl(string $src): ?int
     {
@@ -460,11 +481,56 @@ final class Vizy3DocumentAdapter
 
         foreach ($assets as $asset) {
             if (str_ends_with($path, '/' . $asset->getPath())) {
-                $matches[] = $asset->id;
+                $matches[] = $asset;
             }
         }
 
-        return count($matches) === 1 ? $matches[0] : null;
+        if (count($matches) !== 1 || !$this->_isOwnAssetUrl($src, $path, $matches[0])) {
+            return null;
+        }
+
+        return $matches[0]->id;
+    }
+
+    private function _isOwnAssetUrl(string $src, string $path, Asset $asset): bool
+    {
+        $host = $this->_urlHost($src);
+
+        // Root-relative and relative URLs are on this website.
+        if ($host === null) {
+            return true;
+        }
+
+        foreach (self::ASSET_CDN_HOSTS as $cdn) {
+            if ($host === $cdn || str_ends_with($host, ".{$cdn}")) {
+                return true;
+            }
+        }
+
+        $rootUrls = [
+            ...array_map(static fn($site) => $site->getBaseUrl(), Craft::$app->getSites()->getAllSites()),
+            ...array_map(static fn($fs) => $fs->getRootUrl(), Craft::$app->getFs()->getAllFilesystems()),
+        ];
+
+        foreach ($rootUrls as $rootUrl) {
+            if (is_string($rootUrl) && $this->_urlHost($rootUrl) === $host) {
+                return true;
+            }
+        }
+
+        // The website may have had another domain when the image was pasted, or have another one in this
+        // environment. Its files keep the same path, which has to include a folder to mean anything.
+        $rootPath = parse_url((string)$asset->getVolume()->getRootUrl(), PHP_URL_PATH);
+        $assetPath = '/' . ltrim((is_string($rootPath) ? rawurldecode($rootPath) : '') . $asset->getPath(), '/');
+
+        return $path === $assetPath && substr_count($path, '/') > 1;
+    }
+
+    private function _urlHost(string $url): ?string
+    {
+        $host = parse_url($url, PHP_URL_HOST);
+
+        return is_string($host) && $host !== '' ? preg_replace('/^www\./', '', strtolower($host)) : null;
     }
 
     private function _convertBlock(array $node, array $schemaMap, array &$seenBlockUids, string $path): array
