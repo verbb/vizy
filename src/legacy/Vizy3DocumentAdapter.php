@@ -2,6 +2,7 @@
 namespace verbb\vizy\legacy;
 
 use verbb\vizy\Vizy;
+use verbb\vizy\document\DeterministicUidFactory;
 use verbb\vizy\document\VizyDocument;
 
 use Craft;
@@ -22,6 +23,8 @@ final class Vizy3DocumentAdapter
     private const LEGACY_NODE_TYPES = [
         'list_item' => 'listItem',
     ];
+
+    private const UNRESOLVED_BLOCK_TYPE = 'vizy3Block';
 
     private const UNRESOLVED_IMAGE_TYPE = 'vizy3Image';
 
@@ -540,14 +543,13 @@ final class Vizy3DocumentAdapter
         $blockUid = $attrs['id'] ?? null;
         $legacyTypeId = $values['type'] ?? null;
 
-        if (!is_string($blockUid) || $blockUid === '' || isset($seenBlockUids[$blockUid])) {
-            throw new LegacyDocumentConversionException("Legacy Block at {$path} has a missing or duplicate instance ID.");
+        // A Vizy 4 Block in a bare node list has no Vizy 3 ID, so this also refuses those.
+        if (!is_string($blockUid) || $blockUid === '') {
+            throw new LegacyDocumentConversionException("Legacy Block at {$path} has a missing instance ID.");
         }
 
-        $seenBlockUids[$blockUid] = true;
-
         if (!is_string($legacyTypeId) || !isset($schemaMap[$legacyTypeId])) {
-            throw new LegacyDocumentConversionException("No explicit Block Type mapping exists for '{$legacyTypeId}' at {$path}.");
+            return $this->_preserveBlock($node, $path, 'its Block Type “' . (is_scalar($legacyTypeId) ? $legacyTypeId : '') . '” was removed before the upgrade');
         }
 
         $mapping = $schemaMap[$legacyTypeId];
@@ -567,6 +569,19 @@ final class Vizy3DocumentAdapter
             throw new LegacyDocumentConversionException("Malformed MatrixAnchor identity at {$path}.");
         }
 
+        // Vizy 3 could store a pasted Block under the ID of the Block it was copied from.
+        if (isset($seenBlockUids[$blockUid])) {
+            // Both Blocks showed the same Matrix rows, which only the first can own.
+            if ($matrixAnchorUid !== null) {
+                return $this->_preserveBlock($node, $path, "it shares its ID “{$blockUid}” and Matrix rows with an earlier block");
+            }
+
+            // Content is converted on every read until it's saved, so the new ID has to be the same each time.
+            $blockUid = (new DeterministicUidFactory("vizy3-duplicate-block:{$blockUid}"))->uid((string)$seenBlockUids[$blockUid]++);
+        } else {
+            $seenBlockUids[$blockUid] = 1;
+        }
+
         $legacyFields = $values['content']['fields'] ?? [];
 
         if (!is_array($legacyFields)) {
@@ -574,15 +589,26 @@ final class Vizy3DocumentAdapter
         }
 
         $fieldSlots = [];
+        $unmatched = [];
         $jsonFields = $this->_jsonFields($mapping['blockTypeUid']);
 
         foreach ($legacyFields as $legacyPlacement => $value) {
             $canonicalPlacement = $mapping['placementUids'][$legacyPlacement] ?? null;
 
+            // Vizy 3 ignored values for fields that were no longer in the Block Type. Keep them under their own
+            // key, as Vizy 4 does when a field is removed, so the Block still works and nothing is discarded.
             if (!is_string($canonicalPlacement) || $canonicalPlacement === '') {
-                throw new LegacyDocumentConversionException(
-                    "No explicit placement mapping exists for '{$legacyPlacement}' on legacy Block Type '{$legacyTypeId}'."
-                );
+                if (is_string($legacyPlacement) && $legacyPlacement !== '' && $value !== null && $value !== '' && $value !== []) {
+                    $unmatched[$legacyPlacement] = $value;
+                    Vizy::warning('Kept the value of Vizy 3 block field “{key}” at {path}{location} without a field, because its Block Type “{type}” had no such field when it was upgraded.', [
+                        'key' => $legacyPlacement,
+                        'path' => $path,
+                        'location' => $this->_location,
+                        'type' => $legacyTypeId,
+                    ]);
+                }
+
+                continue;
             }
 
             if (array_key_exists($canonicalPlacement, $fieldSlots)) {
@@ -613,7 +639,7 @@ final class Vizy3DocumentAdapter
                 'blockUid' => $blockUid,
                 'blockTypeUid' => $mapping['blockTypeUid'],
                 'enabled' => is_bool($attrs['enabled'] ?? null) ? $attrs['enabled'] : true,
-                'fieldSlots' => $fieldSlots,
+                'fieldSlots' => $fieldSlots + $unmatched,
             ],
         ];
 
@@ -628,6 +654,23 @@ final class Vizy3DocumentAdapter
         }
 
         return $converted;
+    }
+
+    /**
+     * Keep a Block that can't be converted under a type Vizy 4 doesn't register, like an unmatched image,
+     * so it shows as a placeholder in the editor and renders nothing.
+     */
+    private function _preserveBlock(array $node, string $path, string $reason): array
+    {
+        Vizy::warning('Preserved Vizy 3 block at {path}{location} as unsupported content, because {reason}.', [
+            'path' => $path,
+            'location' => $this->_location,
+            'reason' => $reason,
+        ]);
+
+        $node['type'] = self::UNRESOLVED_BLOCK_TYPE;
+
+        return $this->_sanitizeProseNode($node);
     }
 
     /**

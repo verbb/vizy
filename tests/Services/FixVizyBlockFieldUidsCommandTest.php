@@ -156,11 +156,11 @@ function runFixVizyBlockFieldUids(?string $answer): string
     return $controller->output;
 }
 
-it('repairs a Vizy 3 Block value keyed by a stale UID so the upgraded content loads', function() {
+it('repairs a Vizy 3 Block value keyed by a stale UID so it reaches its field', function() {
     $staleUid = StringHelper::UUID();
     $fixture = vizy3BlockFieldUidsFixture(fn(array $ids): array => [$staleUid => 'Saved under a stale UID']);
 
-    expect(fn() => vizy3BlockFieldUidsLoad($fixture))->toThrow(Exception::class, "No explicit placement mapping exists for '{$staleUid}'");
+    expect(vizy3BlockFieldUidsLoad($fixture))->toBe([$staleUid => 'Saved under a stale UID']);
 
     $output = runFixVizyBlockFieldUids($fixture['innerHandle']);
 
@@ -173,7 +173,7 @@ it('repairs a Vizy 3 Block value keyed by a stale UID so the upgraded content lo
 it('repairs a Vizy 3 Block value keyed by the placed field’s own UID', function() {
     $fixture = vizy3BlockFieldUidsFixture(fn(array $ids): array => [$ids['innerFieldUid'] => 'Saved under the field UID']);
 
-    expect(fn() => vizy3BlockFieldUidsLoad($fixture))->toThrow(Exception::class, 'No explicit placement mapping exists');
+    expect(vizy3BlockFieldUidsLoad($fixture))->toBe([$fixture['innerFieldUid'] => 'Saved under the field UID']);
 
     runFixVizyBlockFieldUids($fixture['innerHandle']);
 
@@ -226,7 +226,7 @@ it('fills an empty value the chosen field already holds', function(string $empty
         $staleUid => 'Real value',
     ]);
 
-    expect(fn() => vizy3BlockFieldUidsLoad($fixture))->toThrow(Exception::class, 'No explicit placement mapping exists');
+    expect(vizy3BlockFieldUidsLoad($fixture))->toBe([$fixture['placementUid'] => $empty, $staleUid => 'Real value']);
 
     runFixVizyBlockFieldUids($fixture['innerHandle']);
 

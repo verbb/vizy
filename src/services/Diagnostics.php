@@ -292,6 +292,7 @@ final class Diagnostics extends Component
             $turnedOff = [];
             $unknown = [];
             $legacyImages = 0;
+            $legacyBlocks = 0;
 
             foreach ($field['stored']['types'] ?? [] as $type) {
                 // Early Vizy 4 builds stored retired Content Areas inside blocks. A block is
@@ -305,6 +306,13 @@ final class Diagnostics extends Component
                 // type. No plugin is missing, so it gets its own finding.
                 if ($type['type'] === 'vizy3Image') {
                     $legacyImages += (int)$type['count'];
+
+                    continue;
+                }
+
+                // It keeps blocks it can't convert the same way.
+                if ($type['type'] === 'vizy3Block') {
+                    $legacyBlocks += (int)$type['count'];
 
                     continue;
                 }
@@ -326,6 +334,10 @@ final class Diagnostics extends Component
 
             if ($legacyImages > 0) {
                 $findings[] = ['level' => 'warning', 'title' => Craft::t('vizy', '{field} has Vizy 3 images that don’t match an asset', ['field' => $label]), 'detail' => Craft::t('vizy', '{count, plural, =1{One image} other{# images}} couldn’t be matched to an asset by URL, so Vizy kept {count, plural, =1{it} other{them}} as unsupported content. This comes from Vizy 3 content, either saved before the upgrade or saved in the Vizy 3 format by a plugin or module. Replace {count, plural, =1{it} other{them}} with an image or block in the editor.', ['count' => $legacyImages])];
+            }
+
+            if ($legacyBlocks > 0) {
+                $findings[] = ['level' => 'warning', 'title' => Craft::t('vizy', '{field} has Vizy 3 blocks that couldn’t be converted', ['field' => $label]), 'detail' => Craft::t('vizy', '{count, plural, =1{One block} other{# blocks}} couldn’t be converted, so Vizy kept {count, plural, =1{it} other{them}} as unsupported content. This usually means the block type was removed in Vizy 3 before the upgrade. Delete {count, plural, =1{it} other{them}} in the editor if you no longer need the content, or add a new block to replace {count, plural, =1{it} other{them}}.', ['count' => $legacyBlocks])];
             }
         }
 

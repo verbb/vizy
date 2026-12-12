@@ -11,7 +11,6 @@ use verbb\vizy\document\InvalidDocumentException;
 use verbb\vizy\document\UnsupportedDocumentVersionException;
 use verbb\vizy\document\VizyDocument;
 use verbb\vizy\fields\VizyField;
-use verbb\vizy\legacy\LegacyDocumentConversionException;
 use verbb\vizy\legacy\Vizy3DocumentAdapter;
 
 function canonicalDocument(array $content): array
@@ -381,8 +380,7 @@ it('converts strict Vizy 3 blocks only with complete explicit mappings', functio
         ->and($block->isEnabled())->toBeFalse()
         ->and($block->rawFieldValue($newPlacement))->toBe('Heading')
         ->and($block->toArray()['attrs'])->not->toHaveKeys(['id', 'values', 'collapsed'])
-        ->and(fn() => (new Vizy3DocumentAdapter())->convert($legacy, []))
-        ->toThrow(LegacyDocumentConversionException::class);
+        ->and((new Vizy3DocumentAdapter())->convert($legacy, [])['content'][0]['type'])->toBe('vizy3Block');
 });
 
 it('accepts every historical MatrixAnchor location into canonical attrs', function(array $anchorAttrs, string $expectedUid) {
@@ -410,7 +408,7 @@ it('accepts every historical MatrixAnchor location into canonical attrs', functi
     'historical values content location' => [['values' => ['content' => ['matrixAnchorUid' => 'anchor-content']]], 'anchor-content'],
 ]);
 
-it('rejects bare Vizy 3 Blocks when the explicit schema map is empty', function() {
+it('keeps bare Vizy 3 Blocks as unsupported content when the explicit schema map is empty', function() {
     $documents = new \verbb\vizy\services\Documents();
     $documents->init();
     $legacy = [[
@@ -421,8 +419,8 @@ it('rejects bare Vizy 3 Blocks when the explicit schema map is empty', function(
         ],
     ]];
 
-    expect(fn() => $documents->normalizeDetached($legacy, []))
-        ->toThrow(LegacyDocumentConversionException::class, 'No explicit Block Type mapping');
+    expect($documents->normalizeDetached($legacy, [])->toArray()['content'])
+        ->toBe([['type' => 'vizy3Block', 'attrs' => $legacy[0]['attrs']]]);
 });
 
 it('rejects retired vizySlot Content Areas', function(array $content) {

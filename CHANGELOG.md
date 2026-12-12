@@ -20,6 +20,7 @@
 - Fixed an Editor Config with the ID `new` opening the New Editor Config form instead of its settings.
 - Fixed the first edit to a Matrix row in a block losing the values of fields the author can’t see or edit, or failing to save, when the row was inside another row’s Vizy field or Matrix field.
 - Fixed images on another website being replaced by a local asset with the same file name in content upgraded from Vizy 3. An image URL now only matches an asset on the site’s own domains, its filesystems’ domains or a common CDN, or when the whole path is the same. Other images are kept as unsupported content with their original URL.
+- Fixed content upgraded from Vizy 3 failing to load when it contained a block whose type or field was removed before the upgrade, or two blocks with the same ID. Blocks of a removed type are kept as unsupported content, values for removed fields are kept without being shown, and a repeated block gets its own ID. A repeated block that shares Matrix rows with the first is also kept as unsupported content.
 - Fixed two low-severity content injection vulnerabilities.
 
 ### Security

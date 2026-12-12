@@ -138,6 +138,18 @@ it('explains unmatched Vizy 3 images instead of suggesting a missing plugin', fu
         ->and($findings[0]['detail'])->toStartWith('2 images couldn’t be matched to an asset by URL, so Vizy kept them as unsupported content.');
 });
 
+it('explains unconverted Vizy 3 blocks instead of suggesting a missing plugin', function() {
+    $service = new Diagnostics();
+    $report = $service->createReport([]);
+    $report['fields'] = [['path' => 'p', 'fieldHandle' => 'body', 'stored' => ['types' => [
+        ['kind' => 'node', 'type' => 'vizy3Block', 'count' => 1, 'registered' => false, 'enabled' => false],
+    ]]]];
+    $findings = $service->review($report, [])['findings'];
+
+    expect(array_column($findings, 'title'))->toBe(['body has Vizy 3 blocks that couldn’t be converted'])
+        ->and($findings[0]['detail'])->toStartWith('One block couldn’t be converted, so Vizy kept it as unsupported content.');
+});
+
 it('captures effective runtime capabilities but excludes sensitive exception messages', function() {
     $f = diagnosticsFixture();
     $service = new Diagnostics();

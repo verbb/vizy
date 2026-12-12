@@ -139,7 +139,7 @@ class ContentController extends Controller
         }
 
         // Vizy 3 Block Type IDs (`type-…`) only resolve through the field's legacy schema map. It also
-        // lists the field keys the Vizy 3 converter accepts, and any other key stops the content loading.
+        // lists the field keys the Vizy 3 converter accepts. A value under any other key doesn't reach a field.
         $legacyMapping = is_string($blockTypeId) ? ($vizyField->getLegacySchemaMap()[$blockTypeId] ?? null) : null;
         $acceptedKeys = null;
 
