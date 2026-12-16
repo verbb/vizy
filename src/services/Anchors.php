@@ -2,6 +2,7 @@
 namespace verbb\vizy\services;
 
 use verbb\vizy\Vizy;
+use verbb\vizy\db\Table as VizyTable;
 use verbb\vizy\document\DocumentWalk;
 use verbb\vizy\document\VizyBlock;
 use verbb\vizy\document\VizyDocument;
@@ -31,6 +32,7 @@ use yii\base\Event;
 use yii\db\IntegrityException;
 use yii\db\Expression;
 
+use Closure;
 use RuntimeException;
 
 class Anchors extends Component
@@ -44,6 +46,36 @@ class Anchors extends Component
     private bool $_copyRowUidsClearScheduled = false;
     /** @var array<string, true> UIDs this process generated for copied rows. */
     private array $_copyRowUidSet = [];
+
+    /** Elements read at a time when reading some elements' stored content for Matrix anchor references. */
+    private const REFERENCE_PAGE_SIZE = 200;
+
+    /** Range of row IDs read at a time when searching all stored content for Matrix anchor references. */
+    private const REFERENCE_RANGE_SIZE = 1000;
+
+    /** Elements written in one transaction, past which each reference check searches all stored content again. */
+    private const REFERENCE_TOUCHED_LIMIT = 5000;
+
+    /**
+     * For each anchor UID searched in the current transaction, the elements whose stored content mentioned it.
+     *
+     * @var array<string, array<int, true>>
+     */
+    private array $_referenceCandidates = [];
+
+    /**
+     * Elements written since the reference index started. They're read again at every check until the transaction
+     * ends, because a rolled-back savepoint can restore their earlier content without any event.
+     *
+     * @var array<int, true>
+     */
+    private array $_referenceTouched = [];
+
+    /** @var ElementInterface[] Elements being saved for the first time, until they have an ID. */
+    private array $_referenceNewElements = [];
+
+    /** The outermost transaction the reference index belongs to. */
+    private ?\WeakReference $_referenceTransaction = null;
 
 
     // Public Methods
@@ -712,10 +744,8 @@ class Anchors extends Component
             ->trashed(null)
             ->all();
 
-        foreach ($anchors as $anchor) {
-            if ($this->hasExternalReferences($anchor)) {
-                throw new RuntimeException('Cannot delete this owner while its Matrix content is referenced by another owner or historical draft. Run vizy/anchors/backfill --drafts --revisions --trashed first.');
-            }
+        if ($this->getExternallyReferencedAnchors($anchors) !== []) {
+            throw new RuntimeException('Cannot delete this owner while its Matrix content is referenced by another owner or historical draft. Run vizy/anchors/backfill --drafts --revisions --trashed first.');
         }
 
         // A permanent delete takes the owner's drafts and revisions with it through foreign keys, with no
@@ -739,6 +769,13 @@ class Anchors extends Component
         $owner->off(Element::EVENT_AFTER_DELETE, [$this, __FUNCTION__]);
         $anchors = $event->data['anchors'] ?? $event->data;
         $derivativeAnchors = $event->data['derivativeAnchors'] ?? [];
+        $referenced = [];
+
+        // The owner's anchor rows are already gone, so search for every anchor at once. Each delete below then
+        // only reads the elements this search found.
+        foreach ($this->getExternallyReferencedAnchors([...$anchors, ...$derivativeAnchors]) as $anchor) {
+            $referenced[$anchor->id] = true;
+        }
 
         foreach ($anchors as $anchor) {
             if (!$owner->hardDelete && $anchor->trashed) {
@@ -752,7 +789,7 @@ class Anchors extends Component
         foreach ($derivativeAnchors as $anchor) {
             // Content outside the deleted entry can still name a historical anchor. Leave that anchor and its
             // rows in place, as before, so they can be recovered by hand.
-            if ($this->hasExternalReferences($anchor)) {
+            if (isset($referenced[$anchor->id])) {
                 Vizy::warning('Left Matrix anchor {id} of a deleted draft or revision and its rows in place, because other content still references it.', ['id' => $anchor->id]);
 
                 continue;
@@ -802,21 +839,118 @@ class Anchors extends Component
     /** Raw storage includes trash, derivatives and unresolved historical schemas. */
     public function hasExternalReferences(MatrixAnchor $anchor): bool
     {
-        $query = (new Query())
-            ->select(['elementId', 'content'])
-            ->from(Table::ELEMENTS_SITES)
-            ->where(['not', ['elementId' => $anchor->parentOwnerId]])
-            ->andWhere(['like', new Expression('CAST([[content]] AS ' . (Craft::$app->getDb()->getIsPgsql() ? 'TEXT' : 'CHAR') . ')'), $anchor->uid]);
+        return $this->getExternallyReferencedAnchors([$anchor]) !== [];
+    }
 
-        foreach ($query->batch(100) as $rows) {
+    /**
+     * Returns the anchors whose Matrix content another element's stored content still references, including
+     * trashed elements, drafts and revisions.
+     *
+     * Every element's content has to be searched, so inside a transaction the elements that mention each anchor
+     * are remembered until it ends. Later checks then only read those elements again, along with any element
+     * saved or deleted since. Code that writes `elements_sites.content` directly in the same transaction, without
+     * Craft's element events, isn't seen by later checks.
+     *
+     * @param MatrixAnchor[] $anchors
+     * @return MatrixAnchor[]
+     * @internal
+     */
+    public function getExternallyReferencedAnchors(array $anchors): array
+    {
+        $anchors = array_values($anchors);
+
+        if ($anchors === []) {
+            return [];
+        }
+
+        $uids = [];
+
+        foreach ($anchors as $anchor) {
+            $uids[(string)$anchor->uid] = true;
+        }
+
+        $uids = array_map('strval', array_keys($uids));
+
+        if (in_array('', $uids, true) || !Craft::$app->getDb()->getTransaction()?->getIsActive()) {
+            $rows = $this->_referenceRows($uids);
+        } else {
+            $rows = $this->_indexedReferenceRows($anchors, $uids);
+        }
+
+        return array_values(array_filter($anchors, function(MatrixAnchor $anchor) use ($rows): bool {
             foreach ($rows as $row) {
-                if ($this->_containsStoredAnchorReference($row['content'], (string)$anchor->blockInstanceId, $anchor->uid)) {
+                if (
+                    (int)$row['elementId'] !== (int)$anchor->parentOwnerId
+                    && is_string($row['content'])
+                    && str_contains($row['content'], (string)$anchor->uid)
+                    && $this->_containsStoredAnchorReference($row['content'], (string)$anchor->blockInstanceId, (string)$anchor->uid)
+                ) {
                     return true;
                 }
             }
+
+            return false;
+        }));
+    }
+
+    /**
+     * Makes the next reference check search all stored content again, after content was written without Craft's
+     * element events. Elements already written in this transaction are still read at every check.
+     *
+     * @internal
+     */
+    public function resetReferenceIndex(): void
+    {
+        $this->_referenceCandidates = [];
+    }
+
+    /**
+     * Records elements whose stored content was written without Craft's element events, so later reference checks
+     * in this transaction read them again.
+     *
+     * @param int[] $elementIds
+     * @internal
+     */
+    public function markReferenceElementsWritten(array $elementIds): void
+    {
+        if (!$this->_bindReferenceIndex()) {
+            return;
         }
 
-        return false;
+        foreach ($elementIds as $elementId) {
+            $this->_referenceTouched[(int)$elementId] = true;
+        }
+    }
+
+    /**
+     * Records an element saved or deleted inside a transaction, for later reference checks in it.
+     *
+     * @internal
+     */
+    public function handleReferenceWrite(Event $event): void
+    {
+        $element = $event->element ?? null;
+
+        if (!$element instanceof ElementInterface || !$this->_bindReferenceIndex()) {
+            return;
+        }
+
+        if ($element->id) {
+            $this->_referenceTouched[(int)$element->id] = true;
+            unset($this->_referenceNewElements[spl_object_id($element)]);
+        } else {
+            $this->_referenceNewElements[spl_object_id($element)] = $element;
+        }
+    }
+
+    /**
+     * Forgets the reference index once the outermost transaction commits or rolls back.
+     *
+     * @internal
+     */
+    public function handleTransactionEnd(): void
+    {
+        $this->_clearReferenceIndex();
     }
 
     /**
@@ -1231,6 +1365,212 @@ class Anchors extends Component
     }
 
     /**
+     * The stored content rows that mention any of the anchor UIDs, optionally limited to some elements.
+     *
+     * Every stored reference has a `matrixAnchorUid` key, so several UIDs are found with one search for that key
+     * rather than one search for each UID. Rows are read a page at a time to keep memory low, and each row's UIDs
+     * are matched at once, so the cost doesn't grow with the number of UIDs.
+     *
+     * @param string[] $uids
+     * @param int[]|null $elementIds
+     * @return array<array{elementId: int|string, content: string}>
+     */
+    private function _referenceRows(array $uids, ?array $elementIds = null, ?int $excludeElementId = null): array
+    {
+        if ($uids === [] || $elementIds === []) {
+            return [];
+        }
+
+        $content = new Expression('CAST([[content]] AS ' . (Craft::$app->getDb()->getIsPgsql() ? 'TEXT' : 'CHAR') . ')');
+        $wanted = array_flip($uids);
+        $anyRow = isset($wanted['']);
+        unset($wanted['']);
+        $match = $this->_uidMatcher($wanted);
+        // An empty UID is in every row, so for it only keep rows that store an empty anchor UID, even JSON-encoded.
+        $empty = '/matrixAnchorUid\\\\*"\\s*:\\s*\\\\*"\\\\*"/';
+        $rows = [];
+        $keep = function(array $batch) use (&$rows, $anyRow, $empty, $match): void {
+            foreach ($batch as $row) {
+                $content = $row['content'];
+
+                if (is_string($content) && (($anyRow && preg_match($empty, $content)) || $match($content) !== [])) {
+                    $rows[] = ['elementId' => $row['elementId'], 'content' => $content];
+                }
+            }
+        };
+        $query = (new Query())
+            ->select(['id', 'elementId', 'content'])
+            ->from(Table::ELEMENTS_SITES)
+            ->where(['like', $content, $elementIds === null && count($uids) === 1 && !$anyRow ? $uids[0] : 'matrixAnchorUid']);
+
+        if ($excludeElementId !== null) {
+            $query->andWhere(['not', ['elementId' => $excludeElementId]]);
+        }
+
+        if ($elementIds !== null) {
+            // Read the elements a chunk at a time through the elementId index.
+            foreach (array_chunk(array_values(array_unique($elementIds)), self::REFERENCE_PAGE_SIZE) as $chunk) {
+                $keep((clone $query)->andWhere(['elementId' => $chunk])->all());
+            }
+
+            return $rows;
+        }
+
+        // Search every element a range of row IDs at a time, so memory stays low on large sites. Fixed ranges use the
+        // primary key on both MySQL and PostgreSQL, where a LIMIT in ID order can make PostgreSQL scan the table.
+        $maxId = (int)(new Query())->from(Table::ELEMENTS_SITES)->max('id');
+
+        for ($from = 0; $from < $maxId; $from += self::REFERENCE_RANGE_SIZE) {
+            $keep((clone $query)->andWhere(['>', 'id', $from])->andWhere(['<=', 'id', $from + self::REFERENCE_RANGE_SIZE])->all());
+        }
+
+        // Rows added since the highest ID was read.
+        $keep((clone $query)->andWhere(['>', 'id', max($from, $maxId)])->all());
+
+        return $rows;
+    }
+
+    /**
+     * Returns a function that gives which of the wanted UIDs some stored content mentions, matched with their exact
+     * case like `str_contains()`. UUIDs are all found in one pass, so the cost doesn't grow with the number wanted.
+     *
+     * @param array<string, mixed> $wanted UIDs as keys
+     * @return Closure(string): array<string, mixed>
+     */
+    private function _uidMatcher(array $wanted): Closure
+    {
+        $uuid = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+        // Anything else, such as a UID that isn't a UUID, is looked for on its own.
+        $others = array_filter(array_keys($wanted), static fn(string|int $uid): bool => !preg_match("/^{$uuid}$/i", (string)$uid));
+
+        return static function(string $content) use ($wanted, $others, $uuid): array {
+            preg_match_all("/{$uuid}/i", $content, $matches);
+            $found = array_intersect_key($wanted, array_flip($matches[0]));
+
+            foreach ($others as $uid) {
+                if (str_contains($content, (string)$uid)) {
+                    $found[$uid] = $wanted[$uid];
+                }
+            }
+
+            return $found;
+        };
+    }
+
+    /**
+     * Reads only the elements that can mention the anchors, using what the current transaction already searched.
+     *
+     * @param MatrixAnchor[] $anchors
+     * @param string[] $uids
+     */
+    private function _indexedReferenceRows(array $anchors, array $uids): array
+    {
+        $this->_bindReferenceIndex();
+
+        // After a large import in one transaction, reading every written element costs more than a fresh search.
+        if (count($this->_referenceTouchedIds()) > self::REFERENCE_TOUCHED_LIMIT) {
+            return $this->_referenceRows($uids);
+        }
+
+        $missing = array_values(array_filter($uids, fn(string $uid): bool => !isset($this->_referenceCandidates[$uid])));
+
+        if ($missing !== []) {
+            // Include the owners' other anchors, so the rest of a save or delete reuses this search.
+            $parentOwnerIds = array_values(array_unique(array_filter(array_map(static fn(MatrixAnchor $anchor): int => (int)$anchor->parentOwnerId, $anchors))));
+            $siblings = [];
+
+            if ($parentOwnerIds !== []) {
+                $siblings = (new Query())
+                    ->select(['elements.uid'])
+                    ->from(['anchors' => VizyTable::MATRIX_ANCHORS])
+                    ->innerJoin(['elements' => Table::ELEMENTS], '[[elements.id]] = [[anchors.id]]')
+                    ->where(['anchors.parentOwnerId' => $parentOwnerIds])
+                    ->column();
+            }
+
+            $search = [];
+
+            foreach ([...$missing, ...$siblings] as $uid) {
+                if (!isset($this->_referenceCandidates[$uid])) {
+                    $search[(string)$uid] = [];
+                }
+            }
+
+            $match = $this->_uidMatcher($search);
+
+            foreach ($this->_referenceRows(array_map('strval', array_keys($search))) as $row) {
+                foreach ($match($row['content']) as $uid => $elementIds) {
+                    $search[$uid][(int)$row['elementId']] = true;
+                }
+            }
+
+            // Only remember the search once it has finished.
+            $this->_referenceCandidates += $search;
+        }
+
+        $elementIds = $this->_referenceTouchedIds();
+
+        foreach ($uids as $uid) {
+            $elementIds += $this->_referenceCandidates[$uid];
+        }
+
+        $parentOwnerIds = array_unique(array_map(static fn(MatrixAnchor $anchor): int => (int)$anchor->parentOwnerId, $anchors));
+
+        return $this->_referenceRows($uids, array_keys($elementIds), count($parentOwnerIds) === 1 ? $parentOwnerIds[0] : null);
+    }
+
+    /** @return array<int, true> */
+    private function _referenceTouchedIds(): array
+    {
+        // Elements being saved for the first time are recorded once they have an ID, even if a check runs before
+        // their after-save event.
+        foreach ($this->_referenceNewElements as $key => $element) {
+            if ($element->id) {
+                $this->_referenceTouched[(int)$element->id] = true;
+                unset($this->_referenceNewElements[$key]);
+            }
+        }
+
+        return $this->_referenceTouched;
+    }
+
+    /**
+     * Binds the reference index to the transaction that's open now, starting a new one if it belonged to an
+     * earlier transaction. Returns false outside a transaction.
+     */
+    private function _bindReferenceIndex(): bool
+    {
+        $transaction = Craft::$app->getDb()->getTransaction();
+
+        if (!$transaction?->getIsActive()) {
+            return false;
+        }
+
+        if ($this->_referenceTransaction?->get() !== $transaction) {
+            $this->_clearReferenceIndex();
+            $this->_referenceTransaction = \WeakReference::create($transaction);
+        }
+
+        return true;
+    }
+
+    /** Whether the reference index belongs to the transaction that's open now. */
+    private function _referenceIndexIsCurrent(): bool
+    {
+        $transaction = Craft::$app->getDb()->getTransaction();
+
+        return $transaction !== null && $this->_referenceTransaction?->get() === $transaction;
+    }
+
+    private function _clearReferenceIndex(): void
+    {
+        $this->_referenceCandidates = [];
+        $this->_referenceTouched = [];
+        $this->_referenceNewElements = [];
+        $this->_referenceTransaction = null;
+    }
+
+    /**
      * The anchors of an owner's drafts and revisions, which Craft deletes with the owner.
      *
      * @return MatrixAnchor[]
@@ -1491,6 +1831,11 @@ class Anchors extends Component
 
         try {
             if (Craft::$app->getElements()->saveElement($anchor)) {
+                // No other content can mention a new anchor's UID yet. Content saved after this is checked anyway.
+                if ($this->_referenceIndexIsCurrent()) {
+                    $this->_referenceCandidates[$anchor->uid] = [];
+                }
+
                 return $anchor;
             }
         } catch (IntegrityException $e) {

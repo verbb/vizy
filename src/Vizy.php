@@ -172,12 +172,30 @@ class Vizy extends Plugin
         // the same owner again. Its next save must read the content this one
         // committed, not the baseline cached before it.
         Event::on(Elements::class, Elements::EVENT_AFTER_SAVE_ELEMENT, fn() => $this->getContentBaselines()->clearAfterCommit());
+
+        // Matrix anchor reference checks read every element written in the same transaction again, since a
+        // rolled-back savepoint can restore its content. Registered first on the service itself, so no other
+        // handler that marks the event handled can hide the write.
+        $elements = Craft::$app->getElements();
+
+        foreach ([
+            Elements::EVENT_BEFORE_SAVE_ELEMENT,
+            Elements::EVENT_AFTER_SAVE_ELEMENT,
+            Elements::EVENT_BEFORE_DELETE_ELEMENT,
+            Elements::EVENT_AFTER_DELETE_ELEMENT,
+            Elements::EVENT_AFTER_DELETE_FOR_SITE,
+        ] as $name) {
+            $elements->on($name, [$this->getAnchors(), 'handleReferenceWrite'], null, false);
+        }
+
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [\verbb\vizy\helpers\ConflictResponse::class, 'beforeSend']);
         $db = Craft::$app->getDb();
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionCommit']);
         $db->on(Connection::EVENT_ROLLBACK_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionRollback']);
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getAssetUploads(), 'handleTransactionCommit']);
         $db->on(Connection::EVENT_ROLLBACK_TRANSACTION, [$this->getAssetUploads(), 'handleTransactionRollback']);
+        $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getAnchors(), 'handleTransactionEnd']);
+        $db->on(Connection::EVENT_ROLLBACK_TRANSACTION, [$this->getAnchors(), 'handleTransactionEnd']);
 
         // Nested fields inside Vizy blocks should never render as static/read-only.
         Event::on(FieldLayout::class, FieldLayout::EVENT_CREATE_FORM, function(CreateFieldLayoutFormEvent $event) {

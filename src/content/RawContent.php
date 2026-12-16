@@ -1,6 +1,8 @@
 <?php
 namespace verbb\vizy\content;
 
+use verbb\vizy\Vizy;
+
 use Craft;
 use craft\db\Query;
 
@@ -53,16 +55,19 @@ final class RawContent
         if ($fieldUid === '') {
             throw new InvalidArgumentException('A source field UID is required.');
         }
+
         $schemas = [];
 
         foreach (Craft::$app->getFields()->getAllFields(false) as $field) {
             foreach ($this->adapters as $class => $adapter) {
                 if ($field instanceof $class) {
                     $schemas[$field->uid] = ['adapter' => $class, 'schema' => $adapter->captureSchema($field)];
+
                     break;
                 }
             }
         }
+
         // Limit traversal to containers that can reach this target. A field's
         // own legacy value must not be interpreted while rebuilding its index.
         $reachable = [];
@@ -80,6 +85,7 @@ final class RawContent
                 }
             }
         } while (count($reachable) !== $count);
+
         $schemas = array_intersect_key($schemas, $reachable);
         $roots = [];
 
@@ -94,6 +100,7 @@ final class RawContent
                 }
             }
         }
+
         return ['version' => 1, 'fieldUid' => $fieldUid, 'roots' => $roots, 'schemas' => $schemas];
     }
 
@@ -105,6 +112,7 @@ final class RawContent
         $context += ['elementId' => null, 'siteId' => null, 'rowId' => null, 'path' => [], 'hasDurableOwner' => false];
         $value = $this->_transform($value, $containerFieldUid, $map, $transform, $context, $stats, 0);
         RawJson::encode($value);
+
         return ['value' => $value] + $stats;
     }
 
@@ -118,16 +126,19 @@ final class RawContent
         if (!$db instanceof Connection || (!$dryRun && !$db->getTransaction()?->getIsActive())) {
             throw new RuntimeException('Raw content writes require an active transaction on the supplied database connection.');
         }
+
         $batchSize = $options['batchSize'] ?? 100;
 
         if (!is_int($batchSize) || $batchSize < 1 || $batchSize > 1000) {
             throw new InvalidArgumentException('batchSize must be between 1 and 1000.');
         }
+
         $result = ['rows' => 0, 'matched' => 0, 'wouldModify' => 0, 'modified' => 0, 'lastRowId' => 0];
 
         if ($map['roots'] === []) {
             return $result;
         }
+
         $after = $options['afterRowId'] ?? 0;
 
         while (true) {
@@ -150,6 +161,7 @@ final class RawContent
             if (($options['includeDisabled'] ?? true) === false) {
                 $query->andWhere(['e.enabled' => true, 's.enabled' => true]);
             }
+
             $rows = $query->all($db);
 
             if (!$rows) {
@@ -168,12 +180,14 @@ final class RawContent
                 if (!is_array($content)) {
                     throw new RuntimeException("Malformed element content at row {$after}.");
                 }
+
                 $before = $content;
 
                 foreach ($map['roots'] as $placementUid => $root) {
                     if (!array_key_exists($placementUid, $content)) {
                         continue;
                     }
+
                     $context = ['rowId' => $after, 'elementId' => (int)$row['elementId'], 'siteId' => (int)$row['siteId'],
                         'elementType' => $row['type'], 'enabled' => (bool)$row['enabled'], 'trashed' => $row['dateDeleted'] !== null,
                         'draftId' => $row['draftId'], 'revisionId' => $row['revisionId'], 'rootFieldUid' => $root['fieldUid'],
@@ -189,11 +203,13 @@ final class RawContent
                         } else {
                             $content[$placementUid] = $rootChange['value'];
                         }
+
                         $change = ['value' => $content[$placementUid] ?? null] + $stats;
                     } else {
                         $change = $this->transformValue($content[$placementUid], $root['fieldUid'], $map, $transform, $context);
                         $content[$placementUid] = $change['value'];
                     }
+
                     $result['matched'] += $change['matched'];
                     $result['wouldModify'] += $change['changed'];
                 }
@@ -201,11 +217,13 @@ final class RawContent
                 if (RawJson::same($before, $content)) {
                     continue;
                 }
+
                 $result['rows']++;
 
                 if ($dryRun) {
                     continue;
                 }
+
                 // Lock and compare after transformation, before updating the entire row.
                 $current = $db->createCommand('SELECT [[content]] FROM {{%elements_sites}} WHERE [[id]] = :id FOR UPDATE', [':id' => $after])->queryScalar();
                 $current = is_string($current) ? RawJson::decode($current) : $current;
@@ -213,11 +231,15 @@ final class RawContent
                 if (!RawJson::same($current, $before)) {
                     throw new RuntimeException("Content changed concurrently at row {$after}.");
                 }
+
                 $db->createCommand()->update('{{%elements_sites}}', ['content' => new Expression(':rawContent', [':rawContent' => RawJson::encode(is_string($row['content']) ? RawJson::preserve($row['content'], $content) : $content)])], ['id' => $after])->execute();
                 $result['modified']++;
+                // Raw writes bypass element events, so Matrix anchor reference checks must read this element again.
+                Vizy::$plugin->getAnchors()->markReferenceElementsWritten([$row['elementId']]);
                 $this->invalidateAfterCommit($db);
             }
         }
+
         return $result;
     }
 
@@ -350,6 +372,7 @@ final class RawContent
 
                         if ($skipEmptySources && $this->_vacantCopyValue($content[$placementUid])) {
                             $result['skippedEmpty']++;
+
                             continue;
                         }
 
@@ -358,6 +381,7 @@ final class RawContent
                         if (array_key_exists($destinationPlacementUid, $content)) {
                             if (RawJson::same($content[$destinationPlacementUid], $replacement)) {
                                 $result['alreadyCopied']++;
+
                                 continue;
                             }
 
@@ -371,6 +395,7 @@ final class RawContent
                                 if ($onConflict !== null) {
                                     $onConflict($content[$placementUid], $content[$destinationPlacementUid], $replacement, $context);
                                 }
+
                                 continue;
                             }
                         }
@@ -418,6 +443,8 @@ final class RawContent
                     ]),
                 ], ['id' => $after])->execute();
                 $result['modified']++;
+                // Raw writes bypass element events, so Matrix anchor reference checks must read this element again.
+                Vizy::$plugin->getAnchors()->markReferenceElementsWritten([$row['elementId']]);
                 $this->invalidateAfterCommit($db);
             }
         }
@@ -436,6 +463,7 @@ final class RawContent
         if ($this->invalidationScheduled) {
             return;
         }
+
         $this->invalidationScheduled = true;
         $commit = $rollback = null;
         $cleanup = function() use ($db, &$commit, &$rollback): void {
@@ -555,6 +583,7 @@ final class RawContent
 
             if ($skipEmptySources && $this->_vacantCopyValue($raw)) {
                 $stats['skippedEmpty']++;
+
                 return ['action' => 'unchanged'];
             }
 
@@ -563,6 +592,7 @@ final class RawContent
             if (array_key_exists($destinationPlacementUid, $fieldSlots)) {
                 if (RawJson::same($fieldSlots[$destinationPlacementUid], $replacement)) {
                     $stats['alreadyCopied']++;
+
                     return ['action' => 'unchanged'];
                 }
 
@@ -576,6 +606,7 @@ final class RawContent
                     if ($onConflict !== null) {
                         $onConflict($raw, $fieldSlots[$destinationPlacementUid], $replacement, $childContext);
                     }
+
                     return ['action' => 'unchanged'];
                 }
             }
@@ -600,16 +631,19 @@ final class RawContent
         if ($depth > 64) {
             throw new RuntimeException('Embedded content exceeds the migration traversal depth limit.');
         }
+
         $definition = $map['schemas'][$fieldUid] ?? null;
 
         if (!$definition) {
             return $value;
         }
+
         $adapter = $this->adapters[$definition['adapter']] ?? null;
 
         if (!$adapter) {
             throw new RuntimeException('Required raw content adapter is unavailable: ' . $definition['adapter']);
         }
+
         return $adapter->transform($value, $definition['schema'], function(mixed $raw, array $placement, array $segment) use ($fieldUid, $map, $transform, $context, &$stats, $depth): array {
             $segment += ['containerFieldUid' => $fieldUid, 'fieldUid' => $placement['fieldUid'], 'layoutUid' => $placement['layoutUid']];
             $childContext = array_replace($context, ['containerFieldUid' => $fieldUid, 'fieldUid' => $placement['fieldUid'],
@@ -619,9 +653,12 @@ final class RawContent
 
             if ($placement['fieldUid'] !== $map['fieldUid']) {
                 $nested = $this->_transform($raw, $placement['fieldUid'], $map, $transform, $childContext, $stats, $depth + 1);
+
                 return ['action' => 'replace', 'value' => $nested];
             }
+
             $stats['matched']++;
+
             return $this->_normaliseChange($nested, $transform($nested, $childContext), $stats);
         });
     }
@@ -639,12 +676,14 @@ final class RawContent
 
         if ($change['action'] === 'remove') {
             $stats['changed']++;
+
             return $change;
         }
 
         if (!RawJson::same($change['value'], $value)) {
             $stats['changed']++;
         }
+
         return $change;
     }
 }

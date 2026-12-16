@@ -632,6 +632,10 @@ final class ContentRecovery extends Component
                 }
             }
 
+            // Restored rows bypass element events, so Matrix anchor reference checks must search again.
+            Vizy::$plugin->getAnchors()->resetReferenceIndex();
+            Vizy::$plugin->getAnchors()->markReferenceElementsWritten(array_column($tables[Table::ELEMENTS_SITES], 'elementId'));
+
             // Replace only edges belonging to the captured graph. Newer rows
             // remain available in the before-restore journal, never globally purged.
             Craft::$app->getDb()->createCommand()->delete(Table::RELATIONS, ['sourceId' => $ids])->execute();
@@ -676,6 +680,7 @@ final class ContentRecovery extends Component
                 }
 
                 Craft::$app->getDb()->createCommand()->update(Table::ELEMENTS_SITES, ['content' => $content ?: null], $where)->execute();
+                Vizy::$plugin->getAnchors()->markReferenceElementsWritten([$owner->id]);
                 $stored = $this->_decode((new Query())->select('content')->from(Table::ELEMENTS_SITES)->where($where)->scalar());
 
                 if (array_key_exists($placement, $stored) !== $present || ($stored[$placement] ?? null) !== ($site['value'] ?? null)) {
@@ -807,13 +812,15 @@ final class ContentRecovery extends Component
             throw new RuntimeException('Nested content is shared with another owner; resolve its ownership before restoring.');
         }
 
+        $anchors = [];
+
         foreach ($snapshot['tables'][VizyTable::MATRIX_ANCHORS] as $row) {
             $element = array_values(array_filter($snapshot['tables'][Table::ELEMENTS], static fn(array $e): bool => $e['id'] == $row['id']))[0];
-            $anchor = new \verbb\vizy\elements\MatrixAnchor(['id' => $row['id'], 'uid' => $element['uid'], 'parentOwnerId' => $row['parentOwnerId']]);
+            $anchors[] = new \verbb\vizy\elements\MatrixAnchor(['id' => $row['id'], 'uid' => $element['uid'], 'parentOwnerId' => $row['parentOwnerId']]);
+        }
 
-            if (Vizy::$plugin->getAnchors()->hasExternalReferences($anchor)) {
-                throw new RuntimeException('An anchor is referenced by another owner; resolve its ownership before restoring.');
-            }
+        if (Vizy::$plugin->getAnchors()->getExternallyReferencedAnchors($anchors) !== []) {
+            throw new RuntimeException('An anchor is referenced by another owner; resolve its ownership before restoring.');
         }
 
         // A removed field, site, type or relation target must cause an atomic
