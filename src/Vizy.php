@@ -32,6 +32,7 @@ use craft\models\FieldLayout;
 use craft\services\Elements;
 use craft\services\Drafts;
 use craft\services\Fields;
+use craft\services\Gc;
 use craft\services\Gql;
 use craft\services\ProjectConfig;
 use craft\services\Utilities;
@@ -188,6 +189,8 @@ class Vizy extends Plugin
             $elements->on($name, [$this->getAnchors(), 'handleReferenceWrite'], null, false);
         }
 
+        // Craft's trash purge removes an anchor's owner without element events, leaving the anchor and its Matrix rows.
+        Event::on(Gc::class, Gc::EVENT_RUN, fn() => $this->getAnchors()->handleGarbageCollection());
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [\verbb\vizy\helpers\ConflictResponse::class, 'beforeSend']);
         $db = Craft::$app->getDb();
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionCommit']);

@@ -69,6 +69,7 @@ return [
   'Delete Column' => 'Delete Column',
   'Delete Row' => 'Delete Row',
   'Delete Table' => 'Delete Table',
+  'Deleting left-behind Vizy Matrix rows' => 'Deleting left-behind Vizy Matrix rows',
   'Edit' => 'Edit',
   'Edit Link' => 'Edit Link',
   'Editor Config' => 'Editor Config',

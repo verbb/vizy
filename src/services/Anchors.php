@@ -11,6 +11,7 @@ use verbb\vizy\elements\MatrixAnchor;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\helpers\AnchorDocuments;
 use verbb\vizy\helpers\Matrix as MatrixHelper;
+use verbb\vizy\jobs\DeleteOrphanedMatrixAnchors;
 use verbb\vizy\records\MatrixAnchor as MatrixAnchorRecord;
 
 use Craft;
@@ -25,6 +26,7 @@ use craft\errors\InvalidSubpathException;
 use craft\fields\Assets as AssetsField;
 use craft\fields\Matrix;
 use craft\helpers\Json;
+use craft\helpers\Queue;
 use craft\helpers\StringHelper;
 use craft\models\FieldLayout;
 
@@ -53,6 +55,19 @@ class Anchors extends Component
     /** Range of row IDs read at a time when searching all stored content for Matrix anchor references. */
     private const REFERENCE_RANGE_SIZE = 1000;
 
+    /** Left-behind Matrix anchors tried at most in one run. */
+    private const ORPHAN_DELETE_LIMIT = 500;
+
+    /** Left-behind Matrix anchors deleted in one transaction. */
+    private const ORPHAN_DELETE_BATCH = 50;
+
+    private const ORPHANS_MUTEX = 'vizy:orphaned-anchors';
+    private const ORPHANS_CHECKED_CACHE_KEY = 'vizy:orphaned-anchors:checked';
+    private const ORPHANS_FAILED_CACHE_KEY = 'vizy:orphaned-anchors:failed';
+
+    /** @internal */
+    public const ORPHANS_QUEUED_CACHE_KEY = 'vizy:orphaned-anchors:queued';
+
     /** Elements written in one transaction, past which each reference check searches all stored content again. */
     private const REFERENCE_TOUCHED_LIMIT = 5000;
 
@@ -76,6 +91,9 @@ class Anchors extends Component
 
     /** The outermost transaction the reference index belongs to. */
     private ?\WeakReference $_referenceTransaction = null;
+
+    /** Whether left-behind anchors are being deleted, whose rows can't be restored, so need no recovery record. */
+    private bool $_deletingOrphans = false;
 
 
     // Public Methods
@@ -613,6 +631,205 @@ class Anchors extends Component
             throw new RuntimeException('Cannot delete Matrix content while another owner or historical draft still references it. Run vizy/anchors/backfill --drafts --revisions --trashed first.');
         }
 
+        $this->_deleteAnchorRows($anchor, $hardDelete);
+
+        if (!Craft::$app->getElements()->deleteElement($anchor, $hardDelete)) {
+            throw new RuntimeException('Unable to delete the Vizy Matrix anchor.');
+        }
+    }
+
+    /**
+     * Starts deleting left-behind Matrix anchors when Craft collects garbage. A console run (`craft gc`) deletes them
+     * there. Any other run, which can be a random web request, queues a job instead.
+     *
+     * @param bool|null $console Whether this is a console run, which it works out when null.
+     * @internal
+     */
+    public function handleGarbageCollection(?bool $console = null): void
+    {
+        try {
+            if (!Craft::$app->getDb()->tableExists(VizyTable::MATRIX_ANCHORS)) {
+                // Vizy's migrations haven't run yet.
+                return;
+            }
+
+            $orphanIds = $this->_orphanedAnchorIds();
+
+            if ($orphanIds === []) {
+                return;
+            }
+
+            // Someone running `craft gc` gets a fresh look, including at anchors that couldn't be deleted before.
+            if ($console ?? Craft::$app->getRequest()->getIsConsoleRequest()) {
+                $this->deleteOrphanedAnchors(retryFailed: true);
+
+                return;
+            }
+
+            // The same anchors were all kept or failed in a run less than a day ago.
+            if (Craft::$app->getCache()->get(self::ORPHANS_CHECKED_CACHE_KEY) === $this->_orphanSetKey($orphanIds)) {
+                return;
+            }
+
+            if (Craft::$app->getCache()->add(self::ORPHANS_QUEUED_CACHE_KEY, true, 86400)) {
+                Queue::push(new DeleteOrphanedMatrixAnchors());
+            }
+        } catch (\Throwable $e) {
+            // Never stop the rest of Craft's garbage collection.
+            Vizy::error('Couldn’t check for left-behind Matrix anchors: {message}', ['message' => $e->getMessage()]);
+        }
+    }
+
+    /**
+     * Permanently deletes Matrix anchors whose block owner no longer exists, along with their Matrix rows. Craft's
+     * trash purge removes an anchor's owner without element events, which leaves the anchor and its rows behind.
+     * Permanently deleting an entry with drafts or revisions left them behind too, in earlier versions.
+     *
+     * An anchor is kept if its UID still appears anywhere in stored content, so it can be recovered by hand. One that
+     * couldn't be deleted isn't tried again for a day.
+     *
+     * @param bool $retryFailed Whether to try anchors that couldn't be deleted in the last day.
+     * @param float|null $timeBudget Seconds after which no more batches start.
+     * @return array{deleted: int, kept: int, failed: int, more: bool} `more` says whether a run would delete more.
+     * @internal
+     */
+    public function deleteOrphanedAnchors(int $limit = self::ORPHAN_DELETE_LIMIT, bool $retryFailed = false, ?float $timeBudget = null): array
+    {
+        $start = microtime(true);
+        $result = ['deleted' => 0, 'kept' => 0, 'failed' => 0, 'more' => false];
+        $mutex = Craft::$app->getMutex();
+
+        // Another run is already deleting them.
+        if (!$mutex->acquire(self::ORPHANS_MUTEX)) {
+            return $result;
+        }
+
+        try {
+            $orphans = $this->_orphanedAnchorIds();
+
+            if ($orphans === []) {
+                return $result;
+            }
+
+            $cache = Craft::$app->getCache();
+            // Anchor IDs that couldn't be deleted, with when to try them again.
+            $failedBefore = $retryFailed ? [] : $cache->get(self::ORPHANS_FAILED_CACHE_KEY);
+            $failedBefore = array_filter(is_array($failedBefore) ? $failedBefore : [], static fn(mixed $until): bool => is_int($until) && $until > time());
+            $mentioned = $this->_uidsInStoredContent(array_map('strval', array_keys($orphans)));
+            $result['kept'] = count($mentioned);
+            $candidates = array_filter($orphans, static fn($id, $uid) => !isset($mentioned[(string)$uid]) && !isset($failedBefore[(int)$id]), ARRAY_FILTER_USE_BOTH);
+            $attempts = array_slice($candidates, 0, $limit, true);
+            $result['more'] = count($candidates) > count($attempts);
+            $siteId = Craft::$app->getSites()->getPrimarySite()->id;
+            $db = Craft::$app->getDb();
+            $deletedIds = [];
+            $failedIds = [];
+            $firstError = null;
+
+            // Each anchor gets a savepoint in a transaction shared by a batch, so that a batch searches stored content
+            // for other uses of nested Matrix rows only once (the reference index lasts for a transaction).
+            foreach (array_chunk($attempts, self::ORPHAN_DELETE_BATCH, true) as $batch) {
+                // Stay well within the queue's time limit, and carry on in another run.
+                if ($timeBudget !== null && microtime(true) - $start > $timeBudget) {
+                    $result['more'] = true;
+
+                    break;
+                }
+
+                $outer = $db->beginTransaction();
+                $batchDeleted = [];
+                $batchFailed = [];
+
+                try {
+                    foreach ($batch as $uid => $id) {
+                        $anchor = new MatrixAnchor(['id' => (int)$id, 'uid' => (string)$uid, 'siteId' => $siteId]);
+                        $anchor->deletedWithOwner = true;
+                        $transaction = $db->beginTransaction();
+
+                        try {
+                            $this->_deletingOrphans = true;
+                            $this->_deleteAnchorRows($anchor, true);
+
+                            if (!Craft::$app->getElements()->deleteElement($anchor, true)) {
+                                throw new RuntimeException('Unable to delete the Vizy Matrix anchor.');
+                            }
+
+                            $transaction->commit();
+                            $batchDeleted[] = (int)$id;
+                        } catch (\Throwable $e) {
+                            $transaction->rollBack();
+                            $batchFailed[] = (int)$id;
+                            $firstError ??= $e->getMessage();
+                        } finally {
+                            $this->_deletingOrphans = false;
+                        }
+                    }
+
+                    $outer->commit();
+                    array_push($deletedIds, ...$batchDeleted);
+                    array_push($failedIds, ...$batchFailed);
+                } catch (\Throwable $e) {
+                    if ($outer->getIsActive()) {
+                        $outer->rollBack();
+                    }
+
+                    array_push($failedIds, ...array_map('intval', $batch));
+                    $firstError ??= $e->getMessage();
+                }
+            }
+
+            $result['deleted'] = count($deletedIds);
+            $result['failed'] = count($failedIds);
+
+            if ($failedIds) {
+                $cache->set(self::ORPHANS_FAILED_CACHE_KEY, array_fill_keys($failedIds, time() + 86400) + $failedBefore, 86400);
+                Vizy::error('Couldn’t delete {count} left-behind Matrix anchors. They’ll be tried again in a day. The first error: {message}', ['count' => count($failedIds), 'message' => $firstError]);
+            }
+
+            if ($deletedIds) {
+                Vizy::info('Deleted {count} left-behind Matrix anchors and their rows.', ['count' => count($deletedIds)]);
+            }
+
+            if (!$result['more']) {
+                // What's left was kept or failed. Don't search all stored content again for the same anchors for a day.
+                $cache->set(self::ORPHANS_CHECKED_CACHE_KEY, $this->_orphanSetKey(array_diff(array_values($orphans), $deletedIds)), 86400);
+            }
+
+            return $result;
+        } finally {
+            $mutex->release(self::ORPHANS_MUTEX);
+        }
+    }
+
+    /**
+     * Matrix anchors with no row, keyed by UID. An anchor's row is removed along with its owner by a foreign key.
+     *
+     * @return array<string, int>
+     */
+    private function _orphanedAnchorIds(): array
+    {
+        return array_map('intval', (new Query())
+            ->select(['elements.uid', 'elements.id'])
+            ->from(['elements' => Table::ELEMENTS])
+            ->leftJoin(['anchors' => VizyTable::MATRIX_ANCHORS], '[[anchors.id]] = [[elements.id]]')
+            ->where(['elements.type' => MatrixAnchor::class, 'anchors.id' => null])
+            ->orderBy(['elements.id' => SORT_ASC])
+            ->pairs());
+    }
+
+    private function _orphanSetKey(array $ids): string
+    {
+        $ids = array_map('intval', array_values($ids));
+        sort($ids);
+
+        return md5(implode(',', $ids));
+    }
+
+    /**
+     * Deletes the Matrix rows an anchor owns, on every site.
+     */
+    private function _deleteAnchorRows(MatrixAnchor $anchor, bool $hardDelete): void
+    {
         $anchor->hardDelete = $hardDelete;
         // Loaded anchors have no persisted FieldLayout. Discover the fields from
         // their actual children so cleanup also works after schema removal.
@@ -632,10 +849,6 @@ class Anchors extends Component
                     throw new RuntimeException('Unable to delete the Vizy Matrix field content.');
                 }
             }
-        }
-
-        if (!Craft::$app->getElements()->deleteElement($anchor, $hardDelete)) {
-            throw new RuntimeException('Unable to delete the Vizy Matrix anchor.');
         }
     }
 
@@ -721,7 +934,9 @@ class Anchors extends Component
 
         // Drafts Craft deletes after applying them and revisions it prunes keep no record,
         // since they can never be restored. Their autosave records go once the delete succeeds.
-        if ($recovery->isDerivativeCleanup($owner)) {
+        if ($this->_deletingOrphans) {
+            // Rows of a left-behind anchor have no owner to restore them to.
+        } elseif ($recovery->isDerivativeCleanup($owner)) {
             $owner->off(Element::EVENT_AFTER_DELETE, [$recovery, 'handleDerivativeDeleted']);
             $owner->on(Element::EVENT_AFTER_DELETE, [$recovery, 'handleDerivativeDeleted']);
         } else {
@@ -1428,6 +1643,34 @@ class Anchors extends Component
         $keep((clone $query)->andWhere(['>', 'id', max($from, $maxId)])->all());
 
         return $rows;
+    }
+
+    /**
+     * Which of the UIDs appear anywhere in stored content, reading every row a range of row IDs at a time.
+     *
+     * @param string[] $uids
+     * @return array<string, true>
+     */
+    private function _uidsInStoredContent(array $uids): array
+    {
+        $match = $this->_uidMatcher(array_fill_keys($uids, true));
+        $content = new Expression('CAST([[content]] AS ' . (Craft::$app->getDb()->getIsPgsql() ? 'TEXT' : 'CHAR') . ')');
+        $query = (new Query())->select(['content' => $content])->from(Table::ELEMENTS_SITES)->where(['not', ['content' => null]]);
+        $maxId = (int)(new Query())->from(Table::ELEMENTS_SITES)->max('id');
+        $found = [];
+
+        for ($from = 0; $from <= $maxId; $from += self::REFERENCE_RANGE_SIZE) {
+            foreach ((clone $query)->andWhere(['>', 'id', $from])->andWhere(['<=', 'id', $from + self::REFERENCE_RANGE_SIZE])->column() as $row) {
+                $found += $match((string)$row);
+            }
+        }
+
+        // Rows added since the highest ID was read.
+        foreach ((clone $query)->andWhere(['>', 'id', max($from, $maxId)])->column() as $row) {
+            $found += $match((string)$row);
+        }
+
+        return $found;
     }
 
     /**

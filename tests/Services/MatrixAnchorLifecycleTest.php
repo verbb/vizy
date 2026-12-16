@@ -487,3 +487,199 @@ it('keeps a draft’s Matrix anchor that other content references when an owner 
     expect(array_map('intval', $remaining))->toBe([(int)$draftAnchor['id']]);
     expect((int)(new \craft\db\Query())->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['ownerId' => $draftAnchor['id']])->count())->toBe(1);
 });
+
+/** Removes an owner the way Craft's trash purge does, with a raw delete and no element events. */
+function purgeMatrixAnchorOwner(Entry $owner): void
+{
+    \craft\helpers\Db::delete(\craft\db\Table::ELEMENTS, ['id' => $owner->id]);
+}
+
+function matrixAnchorElementIds(array $ids): array
+{
+    return array_map('intval', (new \craft\db\Query())->select('id')->from('{{%elements}}')->where(['id' => $ids])->orderBy('id')->column());
+}
+
+it('deletes the Matrix anchors and rows left behind when Craft purges their owner from the trash', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $live = matrixAnchorLifecycleFixture();
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Purged draft');
+    $draftAnchorId = (int)(new \craft\db\Query())->select('id')->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)->where(['parentOwnerId' => $draft->id])->scalar();
+    $draftRowIds = array_map('intval', (new \craft\db\Query())->select('elementId')->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['ownerId' => $draftAnchorId])->column());
+    $left = [$anchor->id, $row->id, $draftAnchorId, ...$draftRowIds];
+    expect(Craft::$app->getElements()->deleteElement($owner))->toBeTrue();
+    purgeMatrixAnchorOwner($owner);
+
+    // What the purge leaves behind.
+    expect(matrixAnchorElementIds($left))->toHaveCount(count($left));
+
+    Craft::$app->getGc()->run(true);
+
+    expect(matrixAnchorElementIds($left))->toBe([])
+        ->and(matrixAnchorElementIds([$live['anchor']->id, $live['row']->id]))->toBe(array_map('intval', [$live['anchor']->id, $live['row']->id]))
+        ->and((new \craft\db\Query())->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)->where(['id' => $live['anchor']->id])->exists())->toBeTrue();
+    $reloaded = Vizy::$plugin->getAnchors()->getAnchor(Entry::find()->id($live['owner']->id)->one(), $live['field'], $live['blockUid']);
+    $reloaded->setFieldLayout($live['layout']);
+    expect(count($reloaded->getFieldValue($live['matrix']->handle)->all()))->toBe(1);
+});
+
+it('keeps a left-behind Matrix anchor whose UID other content still mentions', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $other = VizyFixtureFactory::entry('Orphan reference ' . StringHelper::randomString(6));
+    \craft\helpers\Db::update(\craft\db\Table::ELEMENTS_SITES, ['content' => [StringHelper::UUID() => [
+        'type' => 'doc', 'content' => [['type' => 'vizyBlock', 'attrs' => ['blockUid' => $blockUid, 'matrixAnchorUid' => $anchor->uid]]],
+    ]]], ['elementId' => $other->id]);
+    purgeMatrixAnchorOwner($owner);
+
+    $result = Vizy::$plugin->getAnchors()->deleteOrphanedAnchors();
+
+    expect($result['kept'])->toBeGreaterThanOrEqual(1)
+        ->and(matrixAnchorElementIds([$anchor->id, $row->id]))->toBe(array_map('intval', [$anchor->id, $row->id]));
+});
+
+it('deletes no more left-behind Matrix anchors than its limit in one run', function() {
+    $first = matrixAnchorLifecycleFixture();
+    $second = matrixAnchorLifecycleFixture();
+    purgeMatrixAnchorOwner($first['owner']);
+    purgeMatrixAnchorOwner($second['owner']);
+    $anchors = Vizy::$plugin->getAnchors();
+
+    $runs = 0;
+
+    // Earlier tests can leave other anchors behind too, so run until none are left.
+    do {
+        $result = $anchors->deleteOrphanedAnchors(1);
+        expect($result['deleted'] + $result['failed'])->toBeLessThanOrEqual(1);
+        $runs++;
+    } while ($result['more'] && $runs < 100);
+
+    expect($runs)->toBeGreaterThanOrEqual(2)
+        ->and(matrixAnchorElementIds([$first['anchor']->id, $first['row']->id, $second['anchor']->id, $second['row']->id]))->toBe([]);
+});
+
+/** Runs the callback and returns the reads of all stored content it made. */
+function orphanedAnchorContentScans(Closure $callback): array
+{
+    $logger = Yii::getLogger();
+    $db = Craft::$app->getDb();
+    [$flushInterval, $logging, $profiling] = [$logger->flushInterval, $db->enableLogging, $db->enableProfiling];
+    $logger->flushInterval = 0;
+    $db->enableLogging = $db->enableProfiling = true;
+    $offset = count($logger->getProfiling());
+
+    try {
+        $callback();
+        $profiles = array_slice($logger->getProfiling(), $offset);
+    } finally {
+        [$logger->flushInterval, $db->enableLogging, $db->enableProfiling] = [$flushInterval, $logging, $profiling];
+    }
+
+    return array_values(array_filter(array_map(static fn(array $profile): string => (string)$profile['info'], $profiles), static fn(string $sql): bool => stripos($sql, 'CAST(') !== false && stripos($sql, 'elements_sites') !== false));
+}
+
+it('keeps the Matrix anchors and rows of a trashed owner and its drafts and revisions when Craft collects garbage', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $elements = Craft::$app->getElements();
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Trashed draft');
+    $revisionId = Craft::$app->getRevisions()->createRevision($owner, 1, force: true);
+    $derivativeAnchorIds = array_map('intval', (new \craft\db\Query())->select('id')->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)
+        ->where(['parentOwnerId' => [$draft->id, $revisionId]])->column());
+    $derivativeRowIds = array_map('intval', (new \craft\db\Query())->select('elementId')->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['ownerId' => $derivativeAnchorIds])->column());
+    $all = [$anchor->id, $row->id, ...$derivativeAnchorIds, ...$derivativeRowIds];
+    expect($derivativeAnchorIds)->toHaveCount(2)
+        ->and($elements->deleteElement($owner))->toBeTrue();
+
+    Craft::$app->getGc()->run(true);
+    Vizy::$plugin->getAnchors()->deleteOrphanedAnchors();
+
+    expect(matrixAnchorElementIds($all))->toHaveCount(count(array_unique($all)))
+        ->and($elements->restoreElement(Entry::find()->id($owner->id)->trashed()->status(null)->one()))->toBeTrue();
+    $reloaded = Vizy::$plugin->getAnchors()->getAnchor(Entry::find()->id($owner->id)->one(), $field, $blockUid);
+    $reloaded->setFieldLayout($layout);
+    expect(count($reloaded->getFieldValue($matrix->handle)->all()))->toBe(1);
+});
+
+it('leaves a left-behind Matrix anchor it couldn’t delete for a day and carries on with the rest', function() {
+    // The cache outlives the test database, whose element IDs are reused.
+    Craft::$app->getCache()->delete('vizy:orphaned-anchors:failed');
+    $failing = matrixAnchorLifecycleFixture();
+    $other = matrixAnchorLifecycleFixture();
+    purgeMatrixAnchorOwner($failing['owner']);
+    purgeMatrixAnchorOwner($other['owner']);
+    $attempts = 0;
+    $handler = static function(ModelEvent $event) use ($failing, &$attempts): void {
+        if ((int)$event->sender->id === (int)$failing['anchor']->id) {
+            $attempts++;
+            $event->isValid = false;
+        }
+    };
+    Event::on(MatrixAnchor::class, MatrixAnchor::EVENT_BEFORE_DELETE, $handler);
+
+    try {
+        $first = Vizy::$plugin->getAnchors()->deleteOrphanedAnchors();
+        $second = Vizy::$plugin->getAnchors()->deleteOrphanedAnchors();
+    } finally {
+        Event::off(MatrixAnchor::class, MatrixAnchor::EVENT_BEFORE_DELETE, $handler);
+        Craft::$app->getCache()->delete('vizy:orphaned-anchors:failed');
+    }
+
+    expect($first['failed'])->toBeGreaterThanOrEqual(1)
+        ->and($first['deleted'])->toBeGreaterThanOrEqual(1)
+        ->and($attempts)->toBe(1)
+        ->and($second['failed'])->toBe(0)
+        ->and(matrixAnchorElementIds([$failing['anchor']->id, $failing['row']->id]))->toBe(array_map('intval', [$failing['anchor']->id, $failing['row']->id]))
+        ->and(matrixAnchorElementIds([$other['anchor']->id, $other['row']->id]))->toBe([]);
+
+    // Tidy up for later tests.
+    Vizy::$plugin->getAnchors()->deleteOrphanedAnchors();
+    expect(matrixAnchorElementIds([$failing['anchor']->id]))->toBe([]);
+});
+
+it('only queues a job from a web request, and not again while the same left-behind Matrix anchors are kept', function() {
+    $cache = Craft::$app->getCache();
+    $cache->delete('vizy:orphaned-anchors:failed');
+    $cache->delete(\verbb\vizy\services\Anchors::ORPHANS_QUEUED_CACHE_KEY);
+    extract(matrixAnchorLifecycleFixture());
+    $other = VizyFixtureFactory::entry('Kept orphan reference ' . StringHelper::randomString(6));
+    \craft\helpers\Db::update(\craft\db\Table::ELEMENTS_SITES, ['content' => [StringHelper::UUID() => [
+        'type' => 'doc', 'content' => [['type' => 'vizyBlock', 'attrs' => ['blockUid' => $blockUid, 'matrixAnchorUid' => $anchor->uid]]],
+    ]]], ['elementId' => $other->id]);
+    purgeMatrixAnchorOwner($owner);
+    $anchors = Vizy::$plugin->getAnchors();
+    $queued = static fn(): int => count(array_filter(
+        // PostgreSQL returns the binary column as a stream.
+        array_map(static fn(mixed $job): mixed => Craft::$app->getQueue()->serializer->unserialize(is_resource($job) ? stream_get_contents($job) : $job), (new \craft\db\Query())->select('job')->from('{{%queue}}')->column()),
+        static fn(mixed $job): bool => $job instanceof \verbb\vizy\jobs\DeleteOrphanedMatrixAnchors,
+    ));
+    $runQueue = static function(): void {
+        $queue = Craft::$app->getQueue();
+
+        if ($queue instanceof \craft\queue\Queue) {
+            $queue->run();
+        }
+    };
+
+    // A web request does no searching itself, and queues one job however often it runs.
+    $scans = orphanedAnchorContentScans(function() use ($anchors): void {
+        $anchors->handleGarbageCollection(console: false);
+        $anchors->handleGarbageCollection(console: false);
+    });
+    expect($scans)->toBe([])
+        ->and($queued())->toBe(1);
+    $runQueue();
+    expect(matrixAnchorElementIds([$anchor->id, $row->id]))->toBe(array_map('intval', [$anchor->id, $row->id]))
+        ->and($queued())->toBe(0);
+
+    // Only kept anchors are left, so nothing is queued.
+    $anchors->handleGarbageCollection(console: false);
+    expect($queued())->toBe(0);
+
+    // Another anchor left behind is.
+    $purged = matrixAnchorLifecycleFixture();
+    purgeMatrixAnchorOwner($purged['owner']);
+    $anchors->handleGarbageCollection(console: false);
+    expect($queued())->toBe(1);
+    $runQueue();
+
+    expect(matrixAnchorElementIds([$purged['anchor']->id, $purged['row']->id]))->toBe([])
+        ->and(matrixAnchorElementIds([$anchor->id, $row->id]))->toBe(array_map('intval', [$anchor->id, $row->id]));
+});
