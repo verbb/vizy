@@ -12,6 +12,14 @@ Normal saves retain existing Matrix row identities. Drafts and copies use indepe
 
 Removing a Vizy block deactivates its owned Matrix content. Restoring the block restores that content. The stored Vizy document remains the source of the surrounding block identity and field placement.
 
+## Set Upload Locations for Rows
+
+An Assets field in a Matrix row resolves its upload location against that row. Inside a Vizy block, the row’s `owner` is the persisted owner Vizy keeps for the block, not the element that holds the Vizy field. It has no slug or title, and its ID isn’t that element’s ID. Use `rootOwner` to reach the top-level element, such as `pages/{rootOwner.slug}` in place of `pages/{owner.slug}` or `pages/{owner.owner.slug}`. When the Vizy field sits on an entry, that’s the entry. When it sits in a Matrix row of an entry, it’s the outer entry.
+
+`rootOwner` also works when the same entry type is used by a Matrix field placed directly on an entry, because there the row’s owner and root owner are the same entry. If a location uses `owner` for a value the persisted owner doesn’t have, saving a row with a file fails with an error that suggests the `rootOwner` version. A location such as `pages/{owner.id}` saves, but files go into a folder named after the persisted owner’s ID, which is different for each draft and revision.
+
+A new entry in the control panel is an unpublished draft until it’s first created, and its slug is temporary until then. A location that uses `{rootOwner.slug}` can’t be resolved for a file added to one of these rows before that, so create the entry first and then add the file.
+
 ## Avoid Competing First Saves
 
 Avoid having multiple imports or background jobs create Matrix content in the same new Vizy block at the same time. On MySQL, one first save can fail when another request creates the block’s Matrix owner. Retry the complete containing element save in a fresh request or database transaction; Vizy does not automatically retry it.

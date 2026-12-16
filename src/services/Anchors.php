@@ -20,6 +20,8 @@ use craft\db\Connection;
 use craft\db\Query;
 use craft\db\Table;
 use craft\elements\Entry;
+use craft\errors\InvalidSubpathException;
+use craft\fields\Assets as AssetsField;
 use craft\fields\Matrix;
 use craft\helpers\Json;
 use craft\helpers\StringHelper;
@@ -454,7 +456,12 @@ class Anchors extends Component
 
         $anchor->setFieldValue($field->handle, $fieldValue);
         $anchor->setDirtyFields([$field->handle]);
-        $field->afterElementPropagate($anchor, $isNew);
+
+        try {
+            $field->afterElementPropagate($anchor, $isNew);
+        } catch (InvalidSubpathException $e) {
+            throw $this->_ownerSubpathException($field, $e) ?? $e;
+        }
     }
 
     public function copyMatrixField(Matrix $field, MatrixAnchor $source, MatrixAnchor $target): void
@@ -1156,6 +1163,71 @@ class Anchors extends Component
         }
 
         return $uids;
+    }
+
+    /**
+     * Explains an upload location that uses `owner` in the rows of a Matrix field in a block, where the
+     * owner is the anchor, which has no slug or title of its own.
+     */
+    private function _ownerSubpathException(Matrix $field, InvalidSubpathException $e): ?InvalidSubpathException
+    {
+        // A chain such as `owner.owner` also reaches past the anchor, so it becomes a single `rootOwner`.
+        $pattern = '/(?<![\\w.$])owner(?:\\.owner)*\\b/';
+        $subpath = trim($e->subpath, '/');
+
+        if (!preg_match($pattern, $subpath)) {
+            return null;
+        }
+
+        foreach ($field->getEntryTypes() as $entryType) {
+            foreach ($entryType->getFieldLayout()->getCustomFields() as $rowField) {
+                if (!$rowField instanceof AssetsField) {
+                    continue;
+                }
+
+                foreach ($this->_uploadSubpaths($rowField) as [$candidate, $setting]) {
+                    if (trim($candidate, '/') !== $subpath) {
+                        continue;
+                    }
+
+                    return new InvalidSubpathException($e->subpath, Craft::t('vizy', 'Matrix rows in a Vizy block can’t use “owner” in the {field} field’s {setting} setting (“{subpath}”). Use “rootOwner” instead, such as “{suggestion}”.', [
+                        'field' => $rowField->name,
+                        'setting' => $setting,
+                        'subpath' => $subpath,
+                        'suggestion' => preg_replace($pattern, 'rootOwner', $subpath),
+                    ]), 0, $e);
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * The subpaths an Assets field can resolve, with the name Craft gives each setting, built the same way Craft does.
+     *
+     * @return array<array{string, string}>
+     */
+    private function _uploadSubpaths(AssetsField $field): array
+    {
+        if (!$field->restrictLocation) {
+            return [[(string)$field->defaultUploadLocationSubpath, Craft::t('app', 'Default Upload Location')]];
+        }
+
+        $subpaths = [[(string)$field->restrictedLocationSubpath, Craft::t('app', 'Asset Location')]];
+
+        if ($field->allowSubfolders) {
+            $segments = array_map(static fn(?string $segment): string => trim($segment ?? '', '/'), [
+                $field->restrictedLocationSubpath,
+                $field->restrictedDefaultUploadSubpath,
+            ]);
+            array_unshift($subpaths, [
+                implode('/', array_filter($segments, static fn(string $segment): bool => $segment !== '')),
+                Craft::t('app', 'Default Upload Location'),
+            ]);
+        }
+
+        return $subpaths;
     }
 
     /**

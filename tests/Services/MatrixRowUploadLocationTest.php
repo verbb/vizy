@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 use craft\elements\Asset;
 use craft\elements\Entry;
+use craft\errors\InvalidSubpathException;
 use craft\fieldlayoutelements\CustomField;
 use craft\fields\Assets;
 use craft\helpers\ElementHelper;
@@ -20,7 +21,7 @@ beforeEach(function() {
 });
 
 /** Adds an Assets field with an upload location to the rows of a Matrix field inside a block. */
-function matrixRowUploadFixture(string $subpath, bool $restricted): array
+function matrixRowUploadFixture(string $subpath, bool $restricted, ?string $subfolder = null): array
 {
     $f = new MatrixSupportFixture();
     $files = AssetSpikeFixture::assetsField($subpath);
@@ -29,6 +30,14 @@ function matrixRowUploadFixture(string $subpath, bool $restricted): array
         $files->restrictLocation = true;
         $files->restrictedLocationSource = $files->defaultUploadLocationSource;
         $files->restrictedLocationSubpath = $subpath;
+        // Only the restricted settings apply, so a different default shows which one was matched.
+        $files->defaultUploadLocationSubpath = 'unused';
+
+        if ($subfolder !== null) {
+            $files->allowSubfolders = true;
+            $files->restrictedDefaultUploadSubpath = $subfolder;
+        }
+
         expect(Craft::$app->getFields()->saveField($files))->toBeTrue();
     }
 
@@ -122,4 +131,28 @@ it('keeps an anchor whose entry is gone as its own root owner', function() {
     $anchor = new MatrixAnchor();
 
     expect($anchor->getRootOwner())->toBe($anchor);
+});
+
+it('explains that Matrix rows in a block use rootOwner in upload locations', function(string $subpath, bool $restricted, ?string $subfolder, string $setting, string $resolved, string $suggestion) {
+    [$f, $files] = matrixRowUploadFixture($subpath, $restricted, $subfolder);
+    $asset = AssetSpikeFixture::createTempAsset('row.txt');
+
+    expect(fn() => $f->save([$f->block(StringHelper::UUID(), matrixRowUploadPayload($f, $files, $asset))]))
+        ->toThrow(InvalidSubpathException::class, "Matrix rows in a Vizy block can’t use “owner” in the Images Spike field’s {$setting} setting (“{$resolved}”). Use “rootOwner” instead, such as “{$suggestion}”.");
+    expect(AssetSpikeFixture::isTempAsset($asset))->toBeTrue();
+})->with([
+    'default location' => ['r/{owner.slug}', false, null, 'Default Upload Location', 'r/{owner.slug}', 'r/{rootOwner.slug}'],
+    'default location with slashes' => ['/r/{owner.slug}/', false, null, 'Default Upload Location', 'r/{owner.slug}', 'r/{rootOwner.slug}'],
+    'owner chain' => ['r/{owner.owner.slug}', false, null, 'Default Upload Location', 'r/{owner.owner.slug}', 'r/{rootOwner.slug}'],
+    'restricted location' => ['r/{owner.slug}', true, null, 'Asset Location', 'r/{owner.slug}', 'r/{rootOwner.slug}'],
+    'restricted location with subfolder' => ['r', true, '{owner.slug}', 'Default Upload Location', 'r/{owner.slug}', 'r/{rootOwner.slug}'],
+    'Twig tag' => ['r/{{ owner.title|lower }}', false, null, 'Default Upload Location', 'r/{{ owner.title|lower }}', 'r/{{ rootOwner.title|lower }}'],
+]);
+
+it('keeps Craft’s error for upload locations that don’t use owner in a block', function() {
+    [$f, $files] = matrixRowUploadFixture('r/{rootOwner.missingAttribute}', false);
+    $asset = AssetSpikeFixture::createTempAsset('row.txt');
+
+    expect(fn() => $f->save([$f->block(StringHelper::UUID(), matrixRowUploadPayload($f, $files, $asset))]))
+        ->toThrow(InvalidSubpathException::class, 'The Images Spike field’s Default Upload Location setting has an invalid subpath (“r/{rootOwner.missingAttribute}”).');
 });
