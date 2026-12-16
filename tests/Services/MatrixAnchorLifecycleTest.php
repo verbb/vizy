@@ -48,6 +48,7 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
     $placement->uid = StringHelper::UUID();
     $placements = [$placement];
     $fieldSlots = [];
+
     if ($searchable) {
         // Craft indexes the Block's searchable fields while it restores the owner.
         $blockText = new PlainText(['name' => 'Block text', 'handle' => 'lifecycleBlockText' . $suffix, 'searchable' => true]);
@@ -58,6 +59,7 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
         $placements[] = $textPlacement;
         $fieldSlots[$textPlacement->uid] = 'Lifecyclesearchtext';
     }
+
     $layout->setTabs([new FieldLayoutTab(['layout' => $layout, 'name' => 'Content', 'elements' => $placements])]);
     $type = new BlockType(['uid' => StringHelper::UUID(), 'name' => 'Lifecycle block', 'handle' => 'lifecycleBlock' . $suffix]);
     $type->setFieldLayout($layout);
@@ -65,13 +67,16 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
     Craft::$app->getProjectConfig()->set(BlockTypes::PROJECT_CONFIG_PATH . '.' . $type->uid, ProjectConfig::packAssociativeArrays($type->toConfig()));
     $field = VizyFixtureFactory::vizyField();
     $field->richTextOnly = false;
+
     if ($searchable || $searchableMatrix) {
         // The shared fixture field; the test that asks for this turns it off again.
         $field->searchable = true;
     }
+
     $field->blockTypePickerGroups = [['name' => 'Content', 'blockTypeUids' => [$type->uid]]];
     expect(Craft::$app->getFields()->saveField($field))->toBeTrue();
     Craft::$app->getFields()->refreshFields();
+
     if ($categoryOwner) {
         $ownerLayout = new FieldLayout(['type' => Category::class]);
         $ownerLayout->setTabs([new FieldLayoutTab([
@@ -91,6 +96,7 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
     } else {
         $owner = VizyFixtureFactory::entry('Anchor lifecycle ' . $suffix);
     }
+
     foreach ($owner->getFieldLayout()->getCustomFieldElements() as $element) {
         if ($element->getField()->uid === $field->uid) {
             $element->getField()->richTextOnly = $field->richTextOnly;
@@ -98,6 +104,7 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
             $element->getField()->searchable = $field->searchable;
         }
     }
+
     $blockUid = StringHelper::UUID();
     $anchor = Vizy::$plugin->getAnchors()->ensureAnchor($owner, $field, $blockUid, $layout);
     $row = new Entry(['siteId' => $owner->siteId, 'typeId' => $rowType->id, 'fieldId' => $matrix->id, 'title' => 'Keep this row']);
@@ -113,6 +120,7 @@ function matrixAnchorLifecycleFixture(bool $categoryOwner = false, bool $searcha
         ]],
     ]);
     expect(Craft::$app->getElements()->saveElement($owner))->toBeTrue(json_encode($owner->getErrors()));
+
     return compact('owner', 'field', 'blockUid', 'anchor', 'row', 'plain', 'matrix', 'layout');
 }
 
@@ -137,6 +145,7 @@ it('restores a trashed owner whose Block has searchable fields', function() {
     $fixture = matrixAnchorLifecycleFixture(searchable: true);
     extract($fixture);
     $elements = Craft::$app->getElements();
+
     try {
         expect($elements->deleteElement($owner))->toBeTrue();
 
@@ -182,6 +191,7 @@ it('restores a trashed owner whose Block’s only searchable field is a Matrix f
     $fixture = matrixAnchorLifecycleFixture(searchableMatrix: true);
     extract($fixture);
     $elements = Craft::$app->getElements();
+
     try {
         expect($elements->deleteElement($owner))->toBeTrue();
 
@@ -323,9 +333,11 @@ it('removes Matrix anchors and rows when an owner is permanently deleted', funct
     $fixture = matrixAnchorLifecycleFixture();
     extract($fixture);
     $elements = Craft::$app->getElements();
+
     if ($trashFirst) {
         expect($elements->deleteElement($owner))->toBeTrue();
     }
+
     expect($elements->deleteElement($owner, true))->toBeTrue();
     $remaining = (new \craft\db\Query())->from('{{%elements}}')->where(['id' => [$anchor->id, $row->id]])->count();
     expect((int)$remaining)->toBe(0);
@@ -341,11 +353,13 @@ it('rolls Matrix deletion back when the owner deletion fails', function() {
         }
     };
     Event::on(Entry::class, Entry::EVENT_AFTER_DELETE, $fail);
+
     try {
         expect(fn() => Craft::$app->getElements()->deleteElement($owner))->toThrow(RuntimeException::class, 'Fail after deleting owned anchors');
     } finally {
         Event::off(Entry::class, Entry::EVENT_AFTER_DELETE, $fail);
     }
+
     expect(Entry::find()->id($owner->id)->status(null)->exists())->toBeTrue()
         ->and(Vizy::$plugin->getAnchors()->getAnchor($owner, $field, $blockUid, $anchor->uid))->not->toBeNull()
         ->and(Entry::find()->id($row->id)->status(null)->one()?->getFieldValue($plain->handle))->toBe('Matrix survives restoration');
@@ -382,10 +396,94 @@ it('trashes and restores Matrix rows with a category owner', function() {
 it('removes Matrix anchors and rows when a category is permanently deleted', function(bool $trashFirst) {
     extract(matrixAnchorLifecycleFixture(true));
     $elements = Craft::$app->getElements();
+
     if ($trashFirst) {
         expect($elements->deleteElement($owner))->toBeTrue();
     }
+
     expect($elements->deleteElement($owner, true))->toBeTrue();
     $remaining = (new \craft\db\Query())->from('{{%elements}}')->where(['id' => [$anchor->id, $row->id]])->count();
     expect((int)$remaining)->toBe(0);
 })->with([false, true]);
+
+it('removes the Matrix anchors and rows of drafts and revisions when an owner is permanently deleted', function(bool $trashFirst) {
+    extract(matrixAnchorLifecycleFixture());
+    $elements = Craft::$app->getElements();
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Lifecycle draft');
+    $revisionId = Craft::$app->getRevisions()->createRevision($owner, 1, force: true);
+    $derivativeAnchorIds = (new \craft\db\Query())->select('id')->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)
+        ->where(['parentOwnerId' => [$draft->id, $revisionId]])->column();
+    $derivativeRowIds = (new \craft\db\Query())->select('elementId')->from(\craft\db\Table::ELEMENTS_OWNERS)
+        ->where(['ownerId' => $derivativeAnchorIds])->column();
+    expect($derivativeAnchorIds)->toHaveCount(2)
+        ->and($derivativeRowIds)->toHaveCount(2);
+
+    if ($trashFirst) {
+        expect($elements->deleteElement($owner))->toBeTrue();
+    }
+
+    expect($elements->deleteElement($owner, true))->toBeTrue();
+    $ids = [$anchor->id, $row->id, ...$derivativeAnchorIds, ...$derivativeRowIds];
+    $remaining = (new \craft\db\Query())->from('{{%elements}}')->where(['id' => $ids])->count();
+    $related = (new \craft\db\Query())->from('{{%elements_owners}}')->where(['elementId' => $ids])->count();
+    expect((int)$remaining)->toBe(0)
+        ->and((int)$related)->toBe(0);
+})->with([false, true]);
+
+it('rolls back removing the Matrix rows of drafts and revisions when a permanent delete fails', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Lifecycle draft');
+    $revisionId = Craft::$app->getRevisions()->createRevision($owner, 1, force: true);
+    $derivativeAnchorIds = (new \craft\db\Query())->select('id')->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)
+        ->where(['parentOwnerId' => [$draft->id, $revisionId]])->column();
+    $derivativeRowIds = (new \craft\db\Query())->select('elementId')->from(\craft\db\Table::ELEMENTS_OWNERS)
+        ->where(['ownerId' => $derivativeAnchorIds])->column();
+    $fail = static function(Event $event) use ($owner): void {
+        if ($event->sender->id === $owner->id) {
+            throw new RuntimeException('Fail after deleting owned anchors');
+        }
+    };
+    Event::on(Entry::class, Entry::EVENT_AFTER_DELETE, $fail);
+
+    try {
+        expect(fn() => Craft::$app->getElements()->deleteElement($owner, true))->toThrow(RuntimeException::class, 'Fail after deleting owned anchors');
+    } finally {
+        Event::off(Entry::class, Entry::EVENT_AFTER_DELETE, $fail);
+    }
+
+    $ids = [$anchor->id, $row->id, ...$derivativeAnchorIds, ...$derivativeRowIds];
+    expect((int)(new \craft\db\Query())->from('{{%elements}}')->where(['id' => $ids, 'dateDeleted' => null])->count())->toBe(6)
+        ->and((int)(new \craft\db\Query())->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)->where(['id' => $derivativeAnchorIds])->count())->toBe(2);
+});
+
+it('keeps the Matrix anchors of drafts and revisions when an owner is only trashed', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $elements = Craft::$app->getElements();
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Lifecycle draft');
+    $draftAnchorId = (new \craft\db\Query())->select('id')->from(\verbb\vizy\db\Table::MATRIX_ANCHORS)
+        ->where(['parentOwnerId' => $draft->id])->scalar();
+    expect($draftAnchorId)->not->toBeFalse()
+        ->and($elements->deleteElement($owner))->toBeTrue()
+        ->and($elements->restoreElement($owner))->toBeTrue();
+    $restoredDraft = Entry::find()->id($draft->id)->drafts(true)->status(null)->one();
+    $draftAnchor = Vizy::$plugin->getAnchors()->getAnchor($restoredDraft, $field, $blockUid);
+    expect((int)$draftAnchor?->id)->toBe((int)$draftAnchorId);
+    $draftAnchor->setFieldLayout($layout);
+    expect(array_map(fn($row) => $row->getFieldValue($plain->handle), $draftAnchor->getFieldValue($matrix->handle)->all()))
+        ->toBe(['Matrix survives restoration']);
+});
+
+it('keeps a draft’s Matrix anchor that other content references when an owner is permanently deleted', function() {
+    extract(matrixAnchorLifecycleFixture());
+    $draft = Craft::$app->getDrafts()->createDraft($owner, 1, 'Lifecycle draft');
+    $draftAnchor = (new \craft\db\Query())->select(['a.id', 'e.uid'])->from(['a' => \verbb\vizy\db\Table::MATRIX_ANCHORS])
+        ->innerJoin(['e' => '{{%elements}}'], '[[e.id]] = [[a.id]]')->where(['a.parentOwnerId' => $draft->id])->one();
+    $other = VizyFixtureFactory::entry('Lifecycle reference ' . StringHelper::randomString(6));
+    \craft\helpers\Db::update(\craft\db\Table::ELEMENTS_SITES, ['content' => [StringHelper::UUID() => [
+        'type' => 'doc', 'content' => [['type' => 'vizyBlock', 'attrs' => ['blockUid' => $blockUid, 'matrixAnchorUid' => $draftAnchor['uid']]]],
+    ]]], ['elementId' => $other->id]);
+    expect(Craft::$app->getElements()->deleteElement($owner, true))->toBeTrue();
+    $remaining = (new \craft\db\Query())->from('{{%elements}}')->where(['id' => [$anchor->id, $draftAnchor['id']]])->column();
+    expect(array_map('intval', $remaining))->toBe([(int)$draftAnchor['id']]);
+    expect((int)(new \craft\db\Query())->from(\craft\db\Table::ELEMENTS_OWNERS)->where(['ownerId' => $draftAnchor['id']])->count())->toBe(1);
+});

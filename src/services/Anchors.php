@@ -711,11 +711,18 @@ class Anchors extends Component
             }
         }
 
+        // A permanent delete takes the owner's drafts and revisions with it through foreign keys, with no
+        // element events, which would leave their anchors and rows behind. Delete those with the owner's.
+        // Drafts, revisions and anchors never have drafts or revisions of their own.
+        $derivativeAnchors = $owner->hardDelete && !$owner->getIsDerivative() && !$owner instanceof MatrixAnchor
+            ? $this->_derivativeAnchors($owner)
+            : [];
+
         $handler = [$this, 'handleOwnerDeleted'];
         $owner->off(Element::EVENT_AFTER_DELETE, $handler);
 
-        if ($anchors !== []) {
-            $owner->on(Element::EVENT_AFTER_DELETE, $handler, $anchors);
+        if ($anchors !== [] || $derivativeAnchors !== []) {
+            $owner->on(Element::EVENT_AFTER_DELETE, $handler, ['anchors' => $anchors, 'derivativeAnchors' => $derivativeAnchors]);
         }
     }
 
@@ -723,14 +730,29 @@ class Anchors extends Component
     {
         $owner = $event->sender;
         $owner->off(Element::EVENT_AFTER_DELETE, [$this, __FUNCTION__]);
+        $anchors = $event->data['anchors'] ?? $event->data;
+        $derivativeAnchors = $event->data['derivativeAnchors'] ?? [];
 
-        foreach ($event->data as $anchor) {
+        foreach ($anchors as $anchor) {
             if (!$owner->hardDelete && $anchor->trashed) {
                 continue;
             }
 
             $anchor->deletedWithOwner = true;
             $this->deleteAnchor($anchor, $owner->hardDelete);
+        }
+
+        foreach ($derivativeAnchors as $anchor) {
+            // Content outside the deleted entry can still name a historical anchor. Leave that anchor and its
+            // rows in place, as before, so they can be recovered by hand.
+            if ($this->hasExternalReferences($anchor)) {
+                Vizy::warning('Left Matrix anchor {id} of a deleted draft or revision and its rows in place, because other content still references it.', ['id' => $anchor->id]);
+
+                continue;
+            }
+
+            $anchor->deletedWithOwner = true;
+            $this->deleteAnchor($anchor, true);
         }
     }
 
@@ -1134,6 +1156,39 @@ class Anchors extends Component
         }
 
         return $uids;
+    }
+
+    /**
+     * The anchors of an owner's drafts and revisions, which Craft deletes with the owner.
+     *
+     * @return MatrixAnchor[]
+     */
+    private function _derivativeAnchors(ElementInterface $owner): array
+    {
+        $derivativeIds = [];
+
+        foreach (['draftId' => Table::DRAFTS, 'revisionId' => Table::REVISIONS] as $column => $table) {
+            array_push($derivativeIds, ...(new Query())
+                ->select(['elements.id'])
+                ->from(['elements' => Table::ELEMENTS])
+                ->innerJoin(['derivatives' => $table], "[[derivatives.id]] = [[elements.$column]]")
+                ->where(['derivatives.canonicalId' => $owner->id])
+                ->column());
+        }
+
+        if ($derivativeIds === []) {
+            return [];
+        }
+
+        $query = MatrixAnchor::find();
+        $query->parentOwnerId = $derivativeIds;
+
+        return $query
+            ->site('*')
+            ->unique()
+            ->status(null)
+            ->trashed(null)
+            ->all();
     }
 
     private function _restoreMatrixFields(MatrixAnchor $anchor): void
