@@ -491,4 +491,5 @@ return [
   'Replace all' => 'Replace all',
   'Close' => 'Close',
   'Matrix rows in a Vizy block can’t use “owner” in the {field} field’s {setting} setting (“{subpath}”). Use “rootOwner” instead, such as “{suggestion}”.' => 'Matrix rows in a Vizy block can’t use “owner” in the {field} field’s {setting} setting (“{subpath}”). Use “rootOwner” instead, such as “{suggestion}”.',
+  'Updating Vizy references to merged elements' => 'Updating Vizy references to merged elements',
 ];

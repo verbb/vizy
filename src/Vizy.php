@@ -191,6 +191,9 @@ class Vizy extends Plugin
 
         // Craft's trash purge removes an anchor's owner without element events, leaving the anchor and its Matrix rows.
         Event::on(Gc::class, Gc::EVENT_RUN, fn() => $this->getAnchors()->handleGarbageCollection());
+        // Craft points relation fields and the relations table at the element that prevails in a merge, such as an
+        // asset replaced by moving another with the same name. Vizy's own references need the same update.
+        Event::on(Elements::class, Elements::EVENT_AFTER_MERGE_ELEMENTS, fn($event) => $this->getMergedElementReferences()->handleAfterMergeElements($event));
         Event::on(Response::class, Response::EVENT_BEFORE_SEND, [\verbb\vizy\helpers\ConflictResponse::class, 'beforeSend']);
         $db = Craft::$app->getDb();
         $db->on(Connection::EVENT_COMMIT_TRANSACTION, [$this->getEditorAcknowledgements(), 'handleTransactionCommit']);

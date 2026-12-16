@@ -29,6 +29,7 @@ use verbb\vizy\services\HtmlImporter;
 use verbb\vizy\services\Icons;
 use verbb\vizy\services\InitialFieldLayouts;
 use verbb\vizy\services\MatrixPersistence;
+use verbb\vizy\services\MergedElementReferences;
 use verbb\vizy\services\MultisiteDocuments;
 use verbb\vizy\services\Nodes;
 use verbb\vizy\services\RefTags;
@@ -78,6 +79,7 @@ trait PluginTrait
                 'initialFieldLayouts' => InitialFieldLayouts::class,
                 'legacySchemaMaps' => LegacySchemaMaps::class,
                 'matrixPersistence' => MatrixPersistence::class,
+                'mergedElementReferences' => MergedElementReferences::class,
                 'ownerContentMigrator' => OwnerContentMigrator::class,
                 'promotionOrchestrator' => Vizy3PromotionOrchestrator::class,
                 'multisiteDocuments' => MultisiteDocuments::class,
@@ -244,6 +246,11 @@ trait PluginTrait
     public function getMatrixPersistence(): MatrixPersistence
     {
         return $this->get('matrixPersistence');
+    }
+
+    public function getMergedElementReferences(): MergedElementReferences
+    {
+        return $this->get('mergedElementReferences');
     }
 
     public function getOwnerContentMigrator(): OwnerContentMigrator
