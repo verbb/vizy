@@ -162,38 +162,7 @@ final class GqlNode
             return null;
         }
 
-        $number = 0;
-        $seen = [];
-        $found = null;
-        $walk = function(array $nodes, string $prefix) use (&$walk, &$number, &$seen, &$found, $uid): void {
-            foreach ($nodes as $index => $node) {
-                if ($found !== null || !is_array($node)) {
-                    continue;
-                }
-
-                if (($node['type'] ?? null) === 'footnoteReference') {
-                    $referenceUid = $node['attrs']['footnoteUid'] ?? null;
-
-                    if (is_string($referenceUid) && !isset($seen[$referenceUid])) {
-                        $seen[$referenceUid] = true;
-                        $number++;
-
-                        if ($referenceUid === $uid) {
-                            $found = $number;
-
-                            return;
-                        }
-                    }
-                }
-
-                if (is_array($node['content'] ?? null)) {
-                    $walk($node['content'], "{$prefix}.{$index}.content");
-                }
-            }
-        };
-        $walk($this->_document->toArray()['content'] ?? [], 'content');
-
-        return $found;
+        return $this->_document->footnoteIndex()['gqlNumbers'][$uid] ?? null;
     }
 
     public function footnoteDefinition(): ?self
@@ -204,29 +173,9 @@ final class GqlNode
             return null;
         }
 
-        $found = null;
-        $walk = function(array $nodes, string $prefix) use (&$walk, &$found, $uid): void {
-            foreach ($nodes as $index => $node) {
-                if ($found !== null || !is_array($node)) {
-                    continue;
-                }
+        $item = $this->_document->footnoteIndex()['items'][$uid] ?? null;
 
-                $path = "{$prefix}.{$index}";
-
-                if (($node['type'] ?? null) === 'footnoteItem' && ($node['attrs']['footnoteUid'] ?? null) === $uid) {
-                    $found = self::fromRaw($this->_document, $node, $path);
-
-                    return;
-                }
-
-                if (is_array($node['content'] ?? null)) {
-                    $walk($node['content'], "{$path}.content");
-                }
-            }
-        };
-        $walk($this->_document->toArray()['content'] ?? [], 'content');
-
-        return $found;
+        return $item ? self::fromRaw($this->_document, $item[0], $item[1]) : null;
     }
 
 

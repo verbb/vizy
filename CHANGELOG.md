@@ -7,6 +7,7 @@
 - Vizy no longer outputs a `srcset` attribute saved on an image. One added by a node template or the `modifyTag` event still works.
 - Improved the error when a Matrix row in a block can’t be saved because its Assets field uses `owner` in its upload location. It now suggests `rootOwner`, since a row’s owner in a block isn’t the top-level element. See [Matrix in Vizy Blocks](https://verbb.io/craft-plugins/vizy/docs/v4/developers/matrix-in-vizy-blocks#set-upload-locations-for-rows).
 - Improved the performance of saving, publishing, duplicating and deleting entries with Matrix fields in blocks on sites with a lot of content. Vizy now searches stored content for other content that still uses a block’s Matrix rows a fixed number of times for each save, publish or delete, rather than once for each block.
+- Improved the performance of GraphQL queries for long documents with many footnotes. A footnote’s `number` and `definition` no longer search the whole document for each footnote, and each node’s `html` no longer numbers the document’s footnotes again.
 
 ### Fixed
 - Fixed Checkboxes and Multi-select fields inside blocks saving only the last selected option. The same problem affected fields that hold several values inside Matrix rows in a block, such as Entries and Assets fields, which lost all but the last value when anything in the row was edited.

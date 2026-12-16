@@ -68,6 +68,7 @@ final class VizyDocument
     private array $blockTypes = [];
     private array $blockElements = [];
     private int $blockElementCreationCount = 0;
+    private ?array $footnoteIndex = null;
 
 
     // Public Methods
@@ -341,6 +342,56 @@ final class VizyDocument
     public function blockElementCreationCount(): int
     {
         return $this->blockElementCreationCount;
+    }
+
+    /**
+     * Footnote numbers and definitions, found in one walk of the document and kept with this document.
+     *
+     * `numbers` follows rendered HTML, which skips references without a UID. `gqlNumbers` follows GraphQL, which
+     * counts any string UID. `items` holds the first footnote item for each UID with its path.
+     *
+     * @return array{numbers: array<array-key, int>, gqlNumbers: array<array-key, int>, items: array<array-key, array{array, string}>}
+     * @internal
+     */
+    public function footnoteIndex(): array
+    {
+        if ($this->footnoteIndex !== null) {
+            return $this->footnoteIndex;
+        }
+
+        $index = ['numbers' => [], 'gqlNumbers' => [], 'items' => []];
+        $walk = function(array $nodes, string $prefix) use (&$walk, &$index): void {
+            foreach ($nodes as $key => $node) {
+                if (!is_array($node)) {
+                    continue;
+                }
+
+                $path = "{$prefix}.{$key}";
+                $type = $node['type'] ?? null;
+                $uid = $node['attrs']['footnoteUid'] ?? null;
+
+                if ($type === 'footnoteReference' && is_string($uid)) {
+                    if (!isset($index['gqlNumbers'][$uid])) {
+                        $index['gqlNumbers'][$uid] = count($index['gqlNumbers']) + 1;
+                    }
+
+                    if ($uid !== '' && !isset($index['numbers'][$uid])) {
+                        $index['numbers'][$uid] = count($index['numbers']) + 1;
+                    }
+                }
+
+                if ($type === 'footnoteItem' && is_string($uid) && $uid !== '' && !isset($index['items'][$uid])) {
+                    $index['items'][$uid] = [$node, $path];
+                }
+
+                if (is_array($node['content'] ?? null)) {
+                    $walk($node['content'], "{$path}.content");
+                }
+            }
+        };
+        $walk($this->envelope['content'] ?? [], 'content');
+
+        return $this->footnoteIndex = $index;
     }
 
     public function assertUnambiguousBlockUid(string $blockUid): void

@@ -45,7 +45,6 @@ final class RenderContext
 
     private array $_elements = [];
     private array $_refUrls = [];
-    private ?array $_footnoteNumbers = null;
 
 
     // Public Methods
@@ -102,31 +101,7 @@ final class RenderContext
 
     public function footnoteNumber(string $uid): ?int
     {
-        if ($this->_footnoteNumbers === null) {
-            $this->_footnoteNumbers = [];
-            $next = 1;
-            $walk = function(array $nodes) use (&$walk, &$next): void {
-                foreach ($nodes as $node) {
-                    if (!is_array($node)) {
-                        continue;
-                    }
-
-                    if (($node['type'] ?? null) === 'footnoteReference') {
-                        $footnoteUid = $node['attrs']['footnoteUid'] ?? null;
-
-                        if (is_string($footnoteUid) && $footnoteUid !== '' && !isset($this->_footnoteNumbers[$footnoteUid])) {
-                            $this->_footnoteNumbers[$footnoteUid] = $next++;
-                        }
-                    }
-
-                    if (is_array($node['content'] ?? null)) {
-                        $walk($node['content']);
-                    }
-                }
-            };
-            $walk($this->document?->toArray()['content'] ?? []);
-        }
-
-        return $this->_footnoteNumbers[$uid] ?? null;
+        // The document keeps the numbers, so renders of single nodes don't each walk the whole document.
+        return $this->document?->footnoteIndex()['numbers'][$uid] ?? null;
     }
 }
