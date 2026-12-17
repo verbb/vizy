@@ -15,6 +15,7 @@
 - Fixed reverting to a revision, or publishing a draft, restoring the wrong Matrix rows in a block that had since been removed from the entry. The block came back with the rows it had when it was removed.
 - Fixed an error when saving a block whose Matrix rows have an Assets field with `rootOwner` in its upload location, such as `{rootOwner.slug}`. Files restricted to a location are now only moved there once a draft is published, like other Matrix fields.
 - Fixed an error when autosaving after switching an entry’s type, when the entry had a block with a Matrix field. Later edits then failed to save with “This content changed elsewhere”.
+- Fixed Live Preview failing to save Vizy changes with “This Vizy content changed after it was opened” when the entry already had unsaved changes. The first autosave in Live Preview worked, but the next one was rejected, such as reordering blocks after adding one.
 - Fixed fields upgraded from Vizy 3 failing to save with “New or changed node … is not enabled by Editor Config” when they contained an image that doesn’t match an asset, or other unsupported content that Vizy keeps unchanged.
 - Fixed HTML imports losing the second and later readings of a ruby element that contains several, such as `<ruby>東<rt>とう</rt>京<rt>きょう</rt></ruby>`. Neighbouring characters with the same reading are still combined under one reading, which the import now reports.
 - Fixed Craft’s search still matching a Vizy field’s replaced content, and not its restored content, after restoring the field with `vizy/recovery/restore`.

@@ -15,6 +15,7 @@ use craft\db\Query;
 use craft\db\Table as CraftTable;
 use craft\events\DraftEvent;
 use craft\helpers\Json;
+use craft\web\Request;
 
 use yii\base\Event;
 use yii\web\Response;
@@ -98,7 +99,7 @@ final class EditorAcknowledgements extends Component
             return;
         }
 
-        $all = $request->getBodyParam('vizyTransport', []);
+        $all = $request->getBodyParam('vizyTransport') ?? $this->_transportOutsideNamespace($request);
 
         if (!is_array($all)) {
             return;
@@ -296,6 +297,26 @@ final class EditorAcknowledgements extends Component
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * Live Preview and element slideouts send an `X-Craft-Namespace` header, and Craft then
+     * only keeps the body params inside that namespace. The editor posts its transport
+     * fields beside the namespaced form, so read them from the raw body instead.
+     */
+    private function _transportOutsideNamespace(Request $request): array
+    {
+        if (!$request->getHeaders()->get('X-Craft-Namespace')) {
+            return [];
+        }
+
+        $pairs = array_filter(
+            explode('&', $request->getRawBody()),
+            static fn(string $pair): bool => str_starts_with(urldecode(explode('=', $pair, 2)[0]), 'vizyTransport['),
+        );
+        parse_str(implode('&', $pairs), $params);
+
+        return is_array($params['vizyTransport'] ?? null) ? $params['vizyTransport'] : [];
+    }
 
     private function _ownerExists(ElementInterface $owner): bool
     {

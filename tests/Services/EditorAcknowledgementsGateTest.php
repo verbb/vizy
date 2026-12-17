@@ -423,6 +423,43 @@ it('acknowledges the first provisional draft created from a canonical editor con
         ->and($result['vizy']['results'][0]['canonicalDocument']['content'][0]['content'][0]['text'])->toBe('Autosaved current text');
 });
 
+it('acknowledges autosaves from namespaced editors such as Live Preview', function() {
+    $admin = AssetSpikeFixture::ensureAdminUser();
+    $owner = VizyFixtureFactory::entry('Namespaced autosave acknowledgement');
+    $field = VizyFixtureFactory::vizyField();
+    $draft = Craft::$app->getDrafts()->createDraft($owner, $admin->id, 'Live Preview', provisional: true);
+    $context = Vizy::$plugin->getEditorContexts()->issue($draft, $field);
+    $editorId = 'lp-namespace-fields-vizy-editor';
+    // Craft scopes parsed body params to the namespace header, while the editor
+    // posts its transport fields beside the namespaced form.
+    $body = [
+        'lp-namespace' => ['title' => 'Namespaced autosave acknowledgement'],
+        'vizyTransport' => WebControllerHarness::transportMetadata($editorId, $field->uid, $context['token'], 3, 5, 'autosave'),
+    ];
+    $result = WebControllerHarness::withWebRequest($body, 'elements/save-draft', function() use ($body, $draft, $field) {
+        $request = Craft::$app->getRequest();
+        $request->getHeaders()->set('X-Craft-Namespace', 'lp-namespace');
+        $request->getHeaders()->set('Content-Type', 'application/x-www-form-urlencoded');
+        $request->setRawBody(http_build_query($body, '', '&', PHP_QUERY_RFC3986));
+        $request->setBodyParams($body);
+        expect($request->getBodyParam('vizyTransport'))->toBeNull();
+
+        $draft->setFieldValue($field->handle, VizyFixtureFactory::paragraphDocument('Saved from Live Preview'));
+        expect(Craft::$app->getElements()->saveElement($draft, false))->toBeTrue();
+        $response = new WebResponse();
+        $response->data = ['draftId' => $draft->draftId, 'elementId' => $draft->id];
+        Vizy::$plugin->getEditorAcknowledgements()->augmentResponse(new Event(['sender' => $response]));
+
+        return $response->data;
+    });
+
+    expect($result['vizy']['results'])->toHaveCount(1)
+        ->and($result['vizy']['results'][0]['editorId'])->toBe($editorId)
+        ->and($result['vizy']['results'][0]['generation'])->toBe(3)
+        ->and($result['vizy']['results'][0]['storageToken'])->toBe(Vizy::$plugin->getContentVersions()->issue($draft, $field))
+        ->and($result['vizy']['results'][0]['canonicalDocument']['content'][0]['content'][0]['text'])->toBe('Saved from Live Preview');
+});
+
 it('preserves consecutive empty paragraphs in autosave acknowledgements', function() {
     $admin = AssetSpikeFixture::ensureAdminUser();
     $owner = VizyFixtureFactory::entry('Blank paragraph autosave acknowledgement');
