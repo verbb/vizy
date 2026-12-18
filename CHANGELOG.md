@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 4.3.0 - 2026-12-19
 
 ### Changed
 - Vizy no longer outputs a `style` attribute saved on its own nodes and marks. Content upgraded from Vizy 3 with a custom button that set `style` loses that styling on the front end, so use a class, a node or mark template, or the `modifyTag` event instead. Text styles, layouts and custom extensions aren’t affected.
