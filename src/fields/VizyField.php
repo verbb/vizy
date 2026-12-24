@@ -23,6 +23,7 @@ use craft\elements\Category;
 use craft\elements\Entry;
 use craft\elements\MatrixBlock;
 use craft\fieldlayoutelements\CustomField;
+use craft\helpers\App;
 use craft\helpers\ArrayHelper;
 use craft\helpers\FileHelper;
 use craft\helpers\Html;
@@ -284,6 +285,7 @@ class VizyField extends Field
             'pasteAsPlainText' => $this->pasteAsPlainText,
             'blockTypeBehaviour' => $this->blockTypeBehaviour,
             'editorMode' => $this->editorMode,
+            'devMode' => App::devMode(),
         ];
 
         // Set Asset setting

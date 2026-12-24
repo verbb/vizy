@@ -133,7 +133,7 @@ export default {
                     this.data = null;
                     this.error = true;
 
-                    const info = getErrorMessage(error);
+                    const info = getErrorMessage(error, this.editor.vizyField.settings.devMode);
                     this.errorMessage = `<strong>${info.heading}</strong><br><small>${info.text}<br>${info.trace}</small>`;
                 }
             }

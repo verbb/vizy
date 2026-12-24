@@ -1,6 +1,7 @@
 import { get } from 'lodash-es';
 
-export const getErrorMessage = function(error) {
+// Set `showStack` in Dev Mode, to show the browser's own stack trace.
+export const getErrorMessage = function(error, showStack = false) {
     const content = {
         heading: '',
         text: '',
@@ -33,7 +34,7 @@ export const getErrorMessage = function(error) {
     // Check for JS-side stack trace
     const jsStack = get(error, 'stack', '');
 
-    if (jsStack) {
+    if (showStack && jsStack) {
         content.trace += jsStack;
     }
 

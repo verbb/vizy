@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- The JavaScript stack trace for a media embed that can’t be loaded is now only shown in Dev Mode.
+
 ## 2.1.35 - 2026-11-30
 
 ### Fixed
