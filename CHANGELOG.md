@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Fixed
+- Fixed list items being output with a paragraph inside them, such as `<li><p>Text</p></li>`, which Vizy 3 output as `<li>Text</li>`. Items with an aligned paragraph, or with other content such as a second paragraph or an image, keep their `<p>` tags. Stored content doesn’t change. Check any CSS that targets `li p`, and any paragraph template or event you rely on inside lists. ([#153](https://github.com/verbb/vizy/issues/153))
 - Fixed “The Vizy content version belongs to another owner” when saving an existing element as a new one from its edit form, such as with “Save as a new event” in Solspace Calendar. The new element gets its own copy of any Matrix rows in blocks.
 
 ## 4.3.0 - 2026-12-19

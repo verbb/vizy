@@ -8,6 +8,7 @@ use verbb\vizy\base\RenderContext;
 use verbb\vizy\document\VizyBlock;
 use verbb\vizy\document\VizyContent;
 use verbb\vizy\document\VizyDocument;
+use verbb\vizy\helpers\SafeHtml;
 use verbb\vizy\helpers\TypeHtml;
 
 use Craft;
@@ -156,6 +157,22 @@ final class Renderer extends Component
 
             if ($render === null) {
                 continue;
+            }
+
+            if (
+                $parentType === 'listItem'
+                && $type === 'paragraph'
+                && $this->_canUnwrapListItemParagraph($nodes, $index, $render, $document, $config, $ctx)
+            ) {
+                $content = $this->_renderNodes($node['content'] ?? [], $document, $config, "{$path}.content", $ctx, $type);
+
+                // An editor reading `<li><ul>` moves the nested list out of its item, so a paragraph
+                // that outputs nothing keeps its tag when a list follows it.
+                if (count($nodes) === 1 || StringHelper::trim($content) !== '') {
+                    $html .= $content;
+
+                    continue;
+                }
             }
 
             $html .= match ($render['strategy']) {
@@ -329,6 +346,53 @@ final class Renderer extends Component
         }
 
         return true;
+    }
+
+    /**
+     * TipTap needs a paragraph inside every list item, but like Vizy 3 we output `<li>Text</li>`.
+     * This only decides what is output. The stored nodes must keep their paragraphs, because the
+     * editor can't edit a list item without one.
+     *
+     * Only an item's sole paragraph qualifies, on its own or before nested lists. Next to another
+     * paragraph, an image or any other content, the tag is what keeps the text separate.
+     */
+    private function _canUnwrapListItemParagraph(
+        array $nodes,
+        int $index,
+        array $render,
+        VizyDocument $document,
+        array $config,
+        RenderContext $ctx,
+    ): bool {
+        // Converted content is stored in another field, so it keeps the structure Vizy stored.
+        if (($config['portable'] ?? false) === true) {
+            return false;
+        }
+
+        foreach ($nodes as $siblingIndex => $sibling) {
+            if (
+                $siblingIndex === $index
+                || !is_array($sibling)
+                || $this->_shouldTrimEmptyParagraph($sibling, $siblingIndex, 'listItem', $document, $config)
+            ) {
+                continue;
+            }
+
+            if ($siblingIndex < $index || !in_array($sibling['type'] ?? null, ['bulletList', 'orderedList', 'taskList'], true)) {
+                return false;
+            }
+        }
+
+        $class = $render['class'] ?? null;
+
+        if (!is_string($class) || !is_a($class, NodeInterface::class, true)) {
+            return false;
+        }
+
+        // A paragraph with something to output on its tag, such as an alignment class, keeps the tag.
+        $attrs = $class::resolveAttrs($this->_storedAttrs($class, $nodes[$index]['attrs'] ?? null), $ctx);
+
+        return array_filter(SafeHtml::filterEmitAttrs($attrs), static fn(mixed $value): bool => $value !== '') === [];
     }
 
     private function _renderTypeMark(string $html, array $mark, array $render, RenderContext $ctx, array $config): string

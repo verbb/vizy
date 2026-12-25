@@ -18,6 +18,17 @@ For example, a paragraph containing a link renders as:
 <p>Read our <a href="https://example.com/guide">studio guide</a>.</p>
 ```
 
+A list item’s text is output directly inside the `<li>`:
+
+```html
+<ul>
+    <li>First item</li>
+    <li>Second item</li>
+</ul>
+```
+
+The editor stores a paragraph inside every list item, and Vizy leaves out its `<p>` tag when the item holds one paragraph, with or without nested lists after it. The tag stays when the item has other content, such as a second paragraph, an image or a Vizy Block, when the paragraph is aligned or has its own class, and when an empty item has a nested list. The stored content keeps the paragraph either way.
+
 Your site’s styles control the appearance of that HTML. See [Styling Layouts](docs:template-guides/styling-layouts) for the structural HTML and CSS used by Layout and Column nodes.
 
 ## Choose a Rendering Approach

@@ -53,6 +53,8 @@ For `templates/_vizy/nodes/paragraph.twig`:
 | `owner` | The element containing the Vizy field, or `null`. |
 | `siteId` | The current site ID, when available. |
 
+A list item’s only paragraph is normally output without its tag, as described in [Rendering Content](docs:template-guides/rendering-content), so a paragraph template or paragraph rendering event doesn’t run for it. Use `nodes/listItem.twig` to change the markup of list items.
+
 The node class’s `modifyRenderedNode` event still runs after the template, allowing cross-cutting module logic to wrap or replace the completed HTML.
 
 ### Add a Class to Headings

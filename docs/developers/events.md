@@ -114,7 +114,7 @@ Event::on(Mark::class, Mark::EVENT_MODIFY_TAG, function(ModifyMarkTagEvent $even
 
 On a node, `tag` is a list of rows, and a row’s `tag` can name more than one HTML tag. Table, for example, receives one row whose `tag` is `['table', 'tbody']`. Attributes on that row are added to the `<table>` only. To add attributes to the `<tbody>`, replace the row with separate `table` and `tbody` rows.
 
-This example wraps every paragraph:
+This example wraps every paragraph that is output with its tag, which leaves out [the text of most list items](docs:template-guides/rendering-content):
 
 ```php
 use verbb\vizy\events\ModifyNodeTagEvent;
