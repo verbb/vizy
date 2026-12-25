@@ -6,6 +6,9 @@ use verbb\vizy\deprecations\VizyFieldConfigDeprecations;
 use verbb\vizy\deprecations\VizyFieldLegacySettingsDeprecations;
 use verbb\vizy\deprecations\VizyFieldPluginDeprecations;
 use verbb\vizy\deprecations\VizyFieldPurifierDeprecations;
+use verbb\vizy\document\DeterministicUidFactory;
+use verbb\vizy\document\DocumentWalk;
+use verbb\vizy\document\InternalDocumentBuilder;
 use verbb\vizy\document\InvalidDocumentException;
 use verbb\vizy\document\VizyDocument as CanonicalVizyDocument;
 use verbb\vizy\elements\Block;
@@ -496,6 +499,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
         // Craft ignores submitted values for fields the user can't see or edit, so do the same for Block fields.
         $document = BlockFieldEditability::filterRequestValue($document, $element->getFieldValue($this->handle), $element, $this);
+        $document = $this->_detachSavedAsNew($document, $element);
 
         // Matrix rows in Blocks get the same per-user filtering when they're saved, but only for submitted
         // content. Content set in code keeps every field, as Craft's own Matrix fields do.
@@ -1451,6 +1455,38 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
 
     // Private Methods
     // =========================================================================
+
+    /**
+     * A form saved as a new element still names the original's Matrix rows in its Blocks. Rows the
+     * editor submitted are saved as they are, and the rest are copied from the original.
+     */
+    private function _detachSavedAsNew(CanonicalVizyDocument $document, ElementInterface $element): CanonicalVizyDocument
+    {
+        $source = null;
+
+        foreach (DocumentWalk::blocks($document) as $block) {
+            if ($block->matrixAnchorUid() !== null) {
+                $source = Vizy::$plugin->getContentVersions()->getSavedAsNewSource($element, $this, $document->toArray()['attrs']['_storageToken'] ?? null);
+
+                break;
+            }
+        }
+
+        $user = Craft::$app->getUser()->getIdentity();
+
+        // Without a source the user can view, saving reports the rows as unresolved.
+        if (!$source || !$user || !Craft::$app->getElements()->canView($source, $user)) {
+            return $document;
+        }
+
+        $builder = new InternalDocumentBuilder(
+            $this->normalizeValue($document->toArray(), $source),
+            static fn() => true,
+            new DeterministicUidFactory("saved-as-new:{$source->uid}"),
+        );
+
+        return $this->normalizeValue($builder->materializeMatrixForIndependentCopy(keepSubmittedRows: true)->commit()->toArray(), $element);
+    }
 
     private function _isMcpRequest(): bool
     {

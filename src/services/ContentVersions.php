@@ -2,6 +2,8 @@
 namespace verbb\vizy\services;
 
 use verbb\vizy\Vizy;
+use verbb\vizy\elements\Block;
+use verbb\vizy\elements\MatrixAnchor;
 use verbb\vizy\exceptions\ContentConflictException;
 use verbb\vizy\fields\VizyField;
 use verbb\vizy\helpers\EmbeddedOwners;
@@ -10,10 +12,12 @@ use Craft;
 use craft\base\Component;
 use craft\base\ElementInterface;
 use craft\base\Field;
+use craft\base\NestedElementInterface;
 use craft\db\Table;
 use craft\helpers\Json;
 
 use RuntimeException;
+use Throwable;
 use WeakMap;
 
 /** Signed optimistic versions for editor submissions and explicit API writes. */
@@ -55,12 +59,9 @@ final class ContentVersions extends Component
 
         $embedded = EmbeddedOwners::scope($owner);
         $owner = $embedded['owner'] ?? $owner;
-        $decoded = base64_decode(strtr($token, '-_', '+/'), true);
-        $json = $decoded === false ? false : Craft::$app->getSecurity()->validateData($decoded);
-        $version = is_string($json) ? Json::decode($json) : null;
+        $version = $this->_version($owner, $field, $token);
 
-        if (!is_array($version) || ($version['purpose'] ?? null) !== 'vizy-content-version'
-            || $version['fieldUid'] !== $field->uid || $version['ownerClass'] !== $owner::class) {
+        if (!$version) {
             throw new RuntimeException('The Vizy content version is invalid. Your edits have been retained; reload the editor before retrying.');
         }
 
@@ -79,6 +80,12 @@ final class ContentVersions extends Component
         if ($sourceId !== (int)$owner->id && $sourceId !== (int)$owner->getCanonicalId()
             && $sourceId !== (int)($owner->duplicateOf?->id)
             && $sourceId !== (int)Vizy::$plugin->getAnchors()->getSourceRow($owner)?->id) {
+            // A form saved as a new element has the original's tokens. The new
+            // element has no stored content that this save could overwrite.
+            if ($this->_isNewElement($owner)) {
+                return;
+            }
+
             throw new RuntimeException('The Vizy content version belongs to another owner.');
         }
 
@@ -134,8 +141,71 @@ final class ContentVersions extends Component
         $this->_checked[$transaction] = $checked;
     }
 
+    /**
+     * The element whose edit form is being saved as a new element, as with "Save as a new event" in
+     * Solspace Calendar. Craft has no link between the two, so the form's signed token identifies it.
+     */
+    public function getSavedAsNewSource(ElementInterface $owner, VizyField $field, ?string $token): ?ElementInterface
+    {
+        if (!$token || $owner->duplicateOf || !$this->_isNewElement($owner)) {
+            return null;
+        }
+
+        $version = $this->_version($owner, $field, $token);
+        $sourceId = (int)($version['ownerId'] ?? 0);
+
+        if (!$sourceId || $sourceId === (int)$owner->id) {
+            return null;
+        }
+
+        return Craft::$app->getElements()->getElementById($sourceId, $owner::class, $version['siteId']);
+    }
+
+
     // Private Methods
     // =========================================================================
+
+    private function _version(ElementInterface $owner, VizyField $field, string $token): ?array
+    {
+        $decoded = base64_decode(strtr($token, '-_', '+/'), true);
+        $json = $decoded === false ? false : Craft::$app->getSecurity()->validateData($decoded);
+        $version = is_string($json) ? Json::decode($json) : null;
+
+        return is_array($version) && ($version['purpose'] ?? null) === 'vizy-content-version'
+            && $version['fieldUid'] === $field->uid && $version['ownerClass'] === $owner::class ? $version : null;
+    }
+
+    /**
+     * Whether an element, or the outermost element that owns it, is being created by this save.
+     * A new Matrix row on an existing element doesn't count, and neither does a draft being
+     * published in place, which already has content on its site.
+     */
+    private function _isNewElement(ElementInterface $element): bool
+    {
+        $seen = [];
+
+        while (!isset($seen[spl_object_id($element)])) {
+            $seen[spl_object_id($element)] = true;
+
+            try {
+                $owner = match (true) {
+                    $element instanceof MatrixAnchor => $element->getParentOwner(),
+                    $element instanceof Block, $element instanceof NestedElementInterface => $element->getOwner(),
+                    default => null,
+                };
+            } catch (Throwable) {
+                return false;
+            }
+
+            if (!$owner) {
+                break;
+            }
+
+            $element = $owner;
+        }
+
+        return !$element->id || ($element->firstSave && $element->isNewForSite);
+    }
 
     /**
      * Another site's copy of a field with a different translation key can't be

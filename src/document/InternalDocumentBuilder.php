@@ -23,6 +23,7 @@ final class InternalDocumentBuilder
     private int $copySequence = 0;
     private ?string $copyKey = null;
     private bool $keepRowUids = false;
+    private bool $keepSubmittedRows = false;
 
 
     // Public Methods
@@ -176,12 +177,17 @@ final class InternalDocumentBuilder
     /**
      * Embed every Block's Matrix rows as an independent payload and detach its anchor, keeping Block UIDs.
      *
-     * @internal Copies of Matrix rows, whose Vizy content can't reference anchors owned by the source row.
+     * With `$keepSubmittedRows`, rows already in the document stay as they were submitted. They aren't Vizy's
+     * own copies, so saving them must still only set the fields the user can see and edit.
+     *
+     * @internal Copies of Matrix rows, whose Vizy content can't reference anchors owned by the source row, and
+     * forms saved as a new element.
      */
-    public function materializeMatrixForIndependentCopy(?string $copyKey = null, bool $keepRowUids = false): self
+    public function materializeMatrixForIndependentCopy(?string $copyKey = null, bool $keepRowUids = false, bool $keepSubmittedRows = false): self
     {
         $this->copyKey = $copyKey;
         $this->keepRowUids = $keepRowUids;
+        $this->keepSubmittedRows = $keepSubmittedRows;
 
         return $this->_atomic('materializeMatrixForIndependentCopy', null, function(): void {
             $this->working['content'] = $this->_materializeNodes(
@@ -518,7 +524,9 @@ final class InternalDocumentBuilder
             $existing = $node['attrs']['fieldSlots'][$placement->uid] ?? null;
 
             if (array_key_exists($placement->uid, $node['attrs']['fieldSlots'])) {
-                $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::payloadForIndependentCopy($existing);
+                if (!$this->keepSubmittedRows) {
+                    $node['attrs']['fieldSlots'][$placement->uid] = MatrixHelper::payloadForIndependentCopy($existing);
+                }
 
                 continue;
             }

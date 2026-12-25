@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Fixed “The Vizy content version belongs to another owner” when saving an existing element as a new one from its edit form, such as with “Save as a new event” in Solspace Calendar. The new element gets its own copy of any Matrix rows in blocks.
+
 ## 4.3.0 - 2026-12-19
 
 ### Changed
