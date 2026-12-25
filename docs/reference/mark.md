@@ -61,7 +61,7 @@ Returns the group this mark is listed under in Editor Configs, as an `EditorGrou
 
 **Returns:** `string|array|null`
 
-Returns the HTML tag this mark renders, such as `'strong'` for bold text. Returns `null` when the mark renders no tag of its own.
+Returns the HTML tag this mark renders, such as `'strong'` for bold text. When it returns `null`, Vizy outputs the marked text without any HTML from this mark.
 :::
 
 ::: reference
@@ -110,6 +110,8 @@ Returns the attributes used to render one occurrence of this mark, such as a res
 **Arguments:** `string $children`, the rendered inner HTML, `array $resolvedAttrs`, the result of `resolveAttrs()`, and `RenderContext $ctx`
 
 Returns the complete HTML for one occurrence of this mark, for output that a single wrapping tag can't produce. Returns `null` to render `tagForAttrs()` around the content instead. When it returns HTML, the `modifyTag` event doesn't run.
+
+The mark must also return a tag from `tag()`. Vizy skips a mark whose `tag()` returns `null`, so it never calls this method for it.
 :::
 
 ::: reference

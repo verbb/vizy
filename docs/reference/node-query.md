@@ -36,6 +36,7 @@ The selected scope remains in effect until you change it, including when replaci
 | `orFilterWhere()` | See `orWhere()`. |
 | `exists()` | Whether any items match. |
 | `limit()` | Limit how many nodes are returned. |
+| `offset()` | Skip a number of matching nodes, such as `offset(1)` to leave out the first one. |
 | `orderBy()` | Order by a property / field handle. |
 | `count()` | Total matching nodes. |
 | `one()` | First match, or `false`. |

@@ -443,4 +443,4 @@ Footnote references and definitions expose their `footnoteUid` and a `number` de
 }
 ```
 
-For public image URLs, apply the transform the frontend needs instead of relying on the editor's preview transform. [Planning Vizy Content](docs:feature-tour/planning-vizy-content#treat-editor-previews-as-authoring-aids) explains the difference.
+For public image URLs, apply the transform the frontend needs, because the transform an editor chooses for an image isn't saved with the content. [Planning Vizy Content](docs:feature-tour/planning-vizy-content#treat-editor-previews-as-authoring-aids) explains the difference.

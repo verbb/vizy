@@ -8,7 +8,7 @@ The API reads raw serialised field values and identifies each occurrence by its 
 
 Use normal Craft element saves when you want field normalisation, validation, propagation and save hooks. Use the raw Content API for source-data conversion, inspections and focused repairs, especially when field configuration has already changed. Raw operations do not invoke those editing behaviours or validate your replacement through its destination field. Your code must produce the destination's serialised value.
 
-`modifyFieldValues()` targets custom fields inside containers. It does not edit prose, move blocks, change link destinations directly, or replace a top-level Craft field. The same field can appear several times in a layout; its placement UID identifies each occurrence independently of its handle.
+`modifyFieldValues()` changes the stored values of the field you capture, both inside containers and where the field is placed directly on an element's own field layout. It does not edit prose, move blocks, or change link destinations directly. To leave the values on an element's own layout alone, return `Change::unchanged()` when `count($location['path']) === 1`. The same field can appear several times in a layout; its placement UID identifies each occurrence independently of its handle.
 
 ## Capture Source Identity
 

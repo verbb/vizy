@@ -102,7 +102,8 @@ Create `config/vizy/minimal.json`:
 | Key | Description |
 | --- | --- |
 | `label` | Display name in the CP and field select. |
-| `capabilities` | Allowed content: `nodes` and `marks` lists. |
+| `capabilities` | Allowed content, as `nodes` and `marks` lists. An `extensions` list enables [editing behaviour](docs:feature-tour/editor-capabilities#editor-experience) that adds no content, such as `characterCount`, `placeholder`, `typography` or your own registered extensions. |
+| `extensionOptions` | Options for the `characterCount` and `placeholder` extensions, such as `{ "characterCount": { "limit": 5000 }, "placeholder": { "text": "Start writing" } }`. A `limit` of `null` (default) shows the totals without a limit. |
 | `headings` | `{ "levels": [2, 3, 4] }`, the heading levels the schema allows. |
 | `toolbar` | Flat list of control IDs (`bold`, `dropdown:formatting`, `separator`, …). |
 | `dropdowns` | Optional map of dropdown name → member IDs, trimming/reordering a registered roster. |

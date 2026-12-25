@@ -120,7 +120,7 @@ For example, these arguments to `elements_update` change the introduction and th
 }
 ```
 
-The `href` and `elementId` on links and a block’s `blockType` are only there to read, so Vizy ignores them. To change where a link points, change its `attrs`, and to change a block’s type, change its `attrs.blockTypeUid`.
+The `href` and `elementId` on links are only there to read, so Vizy ignores them. To change where a link points, change its `attrs`. A block’s `blockType` is also only there to read, but Vizy rejects the document if it doesn’t match the block’s `attrs.blockTypeUid`. To change a block’s type, change its `attrs.blockTypeUid` and either remove `blockType` or update it to the new handle.
 
 To add a block, give it a new UUID as its `blockUid`, the `blockTypeUid` of the Block Type you want, and its values in `fields`. Keep each existing block’s `blockUid`. Include every field you want to keep, because a field left out of `fields` is saved empty. A handle the Block Type doesn’t have is rejected with a message listing the fields it does have. Matrix fields inside blocks can’t be changed through a Vizy field, so their values in `fields` are ignored and their nested entries stay as they are.
 

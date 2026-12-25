@@ -58,11 +58,11 @@ Set **Default Upload Location** to the location where files uploaded directly th
 
 **Show unpermitted volumes** and **Show unpermitted files** control whether the picker shows sources and files the editor would otherwise lack permission to view. Review those choices using an editor account with the permissions intended for the site.
 
-**Available Transforms** controls the image transforms offered when inserting images, and **Default Transform** selects the initial choice. These transforms configure the editor preview rather than a durable frontend image URL. Apply the transform required by your site when rendering or querying the Asset; [Planning Vizy Content](docs:feature-tour/planning-vizy-content#treat-editor-previews-as-authoring-aids) explains that boundary.
+**Available Transforms** controls the image transforms offered when inserting images. A transform chosen there only changes the image’s preview in the editor. **Default Transform** selects the initial choice, and Vizy also uses it for the image’s URL when it renders the field, so choose one that’s large enough for your site. When your design needs another size, apply that transform in an image [node template](docs:template-guides/node-and-mark-templates) or when querying the Asset. [Planning Vizy Content](docs:feature-tour/planning-vizy-content#treat-editor-previews-as-authoring-aids) explains that boundary.
 
 ## Link Settings
 
-Under **Enabled Link Settings**, choose whether the link dialog offers **Link Text**, **New Window**, **Site**, **Title**, and **Classes**. For example, keep Classes hidden when your templates supply the site’s link styling. Enable Site when editors need to choose which site an element link targets.
+Expand **Link Authoring** and use **Link Dialog Fields** to choose whether the link dialog offers **Link Text**, **New Window**, **Site**, **Title**, and **Classes**. For example, keep Classes hidden when your templates supply the site’s link styling. Enable Site when editors need to choose which site an element link targets.
 
 The Link capability must also be enabled and placed by the field’s Editor Config. [Editor Capabilities](docs:feature-tour/editor-capabilities#inline-formatting-and-links) explains the difference between permitting links and configuring their dialog.
 

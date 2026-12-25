@@ -66,7 +66,7 @@ Event::on(Extensions::class, Extensions::EVENT_REGISTER_TOOLBAR_DROPDOWNS, funct
 
 Vizy’s rendering events change the HTML produced by existing nodes and marks without rebuilding the document in Twig. Continue using `{{ entry.vizyField.render() }}` and Block Type templates for ordinary frontend output, and register these listeners in a module or plugin when the generated HTML itself needs to change.
 
-`VizyDocument::render()` asks each node and mark class for its tag structure and resolved attributes. The modify events fire on those classes for every HTML-emitting occurrence, including layout wrappers, images and simple tags. They also apply to GraphQL `renderedHtml` and node `html`.
+`VizyDocument::render()` asks each node and mark class for its tag structure and resolved attributes. The modify events fire on those classes. `modifyTag` fires for each occurrence of a type that renders through its tag, including layout wrappers, images and simple tags. It doesn't fire for types that build their own HTML, such as code blocks, task items, emoji, footnotes and media embeds. Use `modifyRenderedNode` to change those nodes. Ruby text also builds its own HTML and triggers neither event. The events also apply to GraphQL `renderedHtml` and node `html`.
 
 Listen on a concrete class such as `Bold::class` when the change applies to one type. Listen on the base `Mark::class` or `Node::class` for a cross-cutting change. On the default render path, `$event->node` and `$event->mark` are null. Use `$event->typeId`, `$event->attrs` and `$event->context` instead. The context contains the field, owner and site.
 

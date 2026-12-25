@@ -26,7 +26,7 @@ Use a document created by the destination configuration as the basis for an impo
 
 ## Treat Editor Previews as Authoring Aids
 
-Image transforms selected in the Vizy field configure previews in the editor. They are not durable instructions for every public image URL. Apply the transform required by the site’s design when rendering or querying the Asset on the frontend.
+The transform an editor chooses for an image only changes its preview in the editor, and isn’t saved with the content. Vizy renders images with the field’s **Default Transform**, or the original file when it has none. When the site’s design needs other sizes, apply those transforms when rendering or querying the Asset on the frontend.
 
 Block preview images serve a similar editorial purpose. They help an editor recognise a Block Type but do not render the block or define its frontend presentation.
 

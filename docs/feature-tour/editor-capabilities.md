@@ -10,10 +10,10 @@ Paragraphs and line breaks are always available in rich-text content. Other text
 
 | Feature | Capability ID | Control ID | Where It Appears |
 | --- | --- | --- | --- |
-| Paragraph | Always enabled | `paragraph` | Toolbar or Formatting dropdown |
-| Heading | `heading` | `heading1`–`heading6` | Toolbar or Formatting dropdown; limited by configured heading levels |
-| Quote | `blockquote` | `blockquote` | Toolbar or Formatting dropdown |
-| Code block | `codeBlock` | `codeBlock` | Toolbar or Formatting dropdown; code is syntax-highlighted automatically |
+| Paragraph | Always enabled | `paragraph` | Formatting dropdown |
+| Heading | `heading` | `heading1`–`heading6` | Formatting dropdown; limited by configured heading levels |
+| Quote | `blockquote` | `blockquote` | Formatting dropdown |
+| Code block | `codeBlock` | `codeBlock` | Formatting dropdown; code is syntax-highlighted automatically |
 | Bulleted list | `bulletList` | `bulletList` | Toolbar |
 | Numbered list | `orderedList` | `orderedList` | Toolbar |
 | Task list | `taskList` | `taskList` | Toolbar; each item has a check box |
@@ -21,7 +21,7 @@ Paragraphs and line breaks are always available in rich-text content. Other text
 | Horizontal rule | `horizontalRule` | `horizontalRule` | Toolbar |
 | Line break | Always enabled | `hardBreak` | Toolbar |
 
-The Formatting dropdown uses `dropdown:formatting`. Its standard roster contains Paragraph, the allowed heading levels, Quote, and Code Block. A config can trim or reorder that roster without changing which capabilities the document permits.
+The Formatting dropdown uses `dropdown:formatting`. Its standard roster contains Paragraph, the allowed heading levels, Quote, and Code Block. A config can trim or reorder that roster without changing which capabilities the document permits. These controls can’t be placed on the toolbar on their own, so Vizy leaves them out if a JSON config lists them under `toolbar`.
 
 ## Inline Formatting and Links
 
@@ -42,17 +42,17 @@ Inline capabilities apply formatting to selected text or insert an inline object
 | Footnote | `footnoteReference` | A numbered reference paired with an editable definition |
 | Link | `link` | A URL, email, telephone, SMS, Entry, Asset, or Category link |
 
-`textStyle` enables four independently placeable toolbar controls backed by TipTap's official TextStyle extensions: **Font family**, **Font size**, **Text colour**, and **Line height**. The Text colour menu includes both text and highlight palettes. Add whichever controls the editor needs to its toolbar.
+`textStyle` enables four independently placeable toolbar controls backed by TipTap's official TextStyle extensions: **Font family**, **Font size**, **Text colour**, and **Line height**. The Text colour menu includes both text and highlight palettes. Add whichever controls the editor needs to its toolbar, using the IDs `fontFamily`, `fontSize`, `textColor`, and `lineHeight` in a JSON config.
 
 `rubyText` opens an annotation dialog for the selected text. Use it for readings and short pronunciation guides; the rendered output uses semantic `<ruby>`, `<rb>`, and `<rt>` elements.
 
 `footnoteReference` inserts a numbered reference at the caret and moves the cursor into its definition. Vizy keeps the reference and definition paired while you edit, renumbers notes from their order in the document, and gives copied notes new identities. Press **Command-Enter** on macOS or **Ctrl-Enter** on Windows and Linux while editing a definition to return to its reference.
 
-The field’s **Enabled Link Settings** determine whether the Link dialog offers Link Text, New Window, Site, Title, and Classes. These field settings apply independently of where the Link control appears.
+The field’s **Link Dialog Fields** setting determines whether the Link dialog offers Link Text, New Window, Site, Title, and Classes. It applies wherever the Link control appears.
 
 ## Alignment
 
-Alignment is an editor action rather than a separate content capability. Place `alignLeft`, `alignCenter`, `alignRight`, or `alignJustify` directly, or use `dropdown:alignment` for the standard menu. Alignment applies an attribute to the current paragraph or heading.
+Alignment is an editor action rather than a separate content capability. Add `dropdown:alignment` to the toolbar, and use `dropdowns.alignment` to choose which of `alignLeft`, `alignCenter`, `alignRight`, and `alignJustify` its menu contains. These controls can’t be placed on the toolbar on their own. Alignment applies an attribute to the current paragraph or heading.
 
 ## Media and Embedded Content
 
@@ -62,7 +62,7 @@ Alignment is an editor action rather than a separate content capability. Place `
 | Iframe | `iframe` | Inserts an iframe from a URL |
 | Media embed | `mediaEmbed` | Inserts a YouTube or Vimeo player from a URL, with a safe link fallback for other providers |
 
-Image controls follow the field’s upload location, allowed volumes, and available transforms. The chosen transform controls the editor preview; your frontend still needs to apply the transform required by its design. Iframe and media embed output is sanitised when rendered.
+Image controls follow the field’s upload location, allowed volumes, and available transforms. The transform chosen for an image only changes its preview in the editor. Vizy renders images with the field’s [Default Transform](docs:feature-tour/field-settings#asset-settings), or the original file when it has none. Iframe and media embed output is sanitised when rendered.
 
 ### Media Embeds
 
@@ -82,6 +82,19 @@ Media Embed output does not use a Twig template. A module or plugin can wrap or 
 ## Tables
 
 Enable the `table` capability and place `dropdown:table` to insert and edit tables. Its standard menu includes inserting or deleting a table, adding or deleting rows and columns, merging or splitting cells, and toggling header rows, columns, or cells. These commands only appear when the Table capability is available, and editing commands become relevant when the cursor is inside a table.
+
+Use `dropdowns.table` in a JSON config to trim or reorder the menu with these control IDs:
+
+| Control ID | Command |
+| --- | --- |
+| `table` | Insert a table |
+| `tableDelete` | Delete the table |
+| `tableAddColumnBefore`, `tableAddColumnAfter` | Add a column before or after the current one |
+| `tableDeleteColumn` | Delete the current column |
+| `tableAddRowBefore`, `tableAddRowAfter` | Add a row before or after the current one |
+| `tableDeleteRow` | Delete the current row |
+| `tableMergeCells`, `tableSplitCell` | Merge the selected cells, or split a merged cell |
+| `tableToggleHeaderColumn`, `tableToggleHeaderRow`, `tableToggleHeaderCell` | Turn a column, row, or cell into a header, or back again |
 
 ## Layouts
 

@@ -241,7 +241,7 @@ The toolbar's **Add Block** control, the gutter `+` and `/` insertion list Vizy 
 
 ## Common Mistakes
 
-If the capability never appears in Editor Configs, the PHP event probably isn't registered. An editor error such as `untrustedEditorModule:…` almost always means the module ID passed to `registerModule()` doesn't match the PHP `moduleId()`, or the AssetBundle never loaded. A toolbar button that does nothing usually means the extension isn't placed on the Editor Config's toolbar, or the TipTap `name` doesn't match the `$type`. Empty frontend HTML points to a missing `tag()` or `renderOccurrenceHtml()` on the PHP class.
+If the capability never appears in Editor Configs, the PHP event probably isn't registered. An editor error such as `untrustedEditorModule:…` almost always means the module ID passed to `registerModule()` doesn't match the PHP `moduleId()`, or the AssetBundle never loaded. A toolbar button that does nothing usually means the extension isn't placed on the Editor Config's toolbar, or the TipTap `name` doesn't match the `$type`. If a node outputs no HTML, its PHP class is probably missing `tag()` or `renderOccurrenceHtml()`. If a mark's text appears without its HTML, the class is probably missing `tag()`, which every mark needs.
 
 ## Methods
 
@@ -311,6 +311,8 @@ Returns the HTML tag a mark or node renders, such as `'abbr'`, or a list of nest
 **Arguments:** `string $children`, `array $resolvedAttrs`, `RenderContext $ctx`
 
 Returns the complete HTML for one occurrence of a mark or node, for output that a single tag can't produce. Returns `null` to use `tag()` instead.
+
+A mark must also return a tag from `tag()`. Vizy skips a mark whose `tag()` returns `null`, so it never calls this method for it.
 :::
 
 ::: reference
