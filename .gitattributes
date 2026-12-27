@@ -18,7 +18,6 @@
 /playwright.config.* export-ignore
 /playwright.cp.config.* export-ignore
 **/.DS_Store export-ignore
-/.eslintrc.* export-ignore
 /.pest.xml export-ignore
 /config.codekit3 export-ignore
 /.gitattributes export-ignore
