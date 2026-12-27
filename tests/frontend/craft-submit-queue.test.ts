@@ -38,8 +38,16 @@ function form(vizy = true) {
     return element;
 }
 
+// Craft's slideout and Live Preview save shortcuts call this without a submit event.
+const directSave = vi.fn();
+class ElementEditor {
+    constructor(readonly $container: HTMLFormElement[]) {}
+    handleSubmit(event: TestEvent) { directSave(this, event); }
+}
+const displayNotice = vi.fn();
+
 beforeAll(() => {
-    window.Craft = {};
+    window.Craft = { ElementEditor, cp: { displayNotice } } as unknown as typeof window.Craft;
     window.$ = jquery as unknown as typeof window.$;
     installCraftSubmitQueue();
     // Craft can evaluate the entry asset again when it replaces field layouts.
@@ -126,6 +134,148 @@ describe('Craft submission queue', () => {
         element.remove();
         await jobs.shift()!();
         expect(replayed).not.toHaveBeenCalled();
+    });
+
+    describe('while a pasted Block is loading', () => {
+        // The second field on the page, so every field is checked.
+        const paste = (element: HTMLFormElement, field = 1) => {
+            let settle!: (inserted: boolean) => void;
+            const editor = element.querySelectorAll('vizy-editor').item(field) as unknown as {
+                pendingPastes: Promise<boolean> | null;
+                insertPendingPastes(): void;
+            };
+            editor.insertPendingPastes = () => settle(true);
+            editor.pendingPastes = new Promise<boolean>((resolve) => { settle = resolve; }).then((inserted) => {
+                editor.pendingPastes = null;
+                return inserted;
+            });
+            return async (inserted = true) => {
+                settle(inserted);
+                await new Promise((resolve) => setTimeout(resolve, 0));
+            };
+        };
+        const setAction = (element: HTMLFormElement, action: string) => {
+            element.querySelector('input')!.value = action;
+        };
+
+        // Globals, Commerce and other element types don't save through Craft's element actions.
+        for (const action of ['elements/save', 'globals/save-content']) {
+            it(`holds ${action} until the Block is in the document`, async () => {
+                const element = form();
+                setAction(element, action);
+                queue.running = false;
+                const land = paste(element);
+                const event = makeEvent({ saveShortcut: true, autosave: false });
+                expect(special.submit.preDispatch.call(element, event)).toBe(false);
+                expect(special.submit.preDispatch.call(element, makeEvent())).toBe(false);
+                expect(event.preventDefault).toHaveBeenCalled();
+                expect(event.stopImmediatePropagation).toHaveBeenCalled();
+                expect(replayed).not.toHaveBeenCalled();
+                await land();
+                expect(replayed).toHaveBeenCalledExactlyOnceWith(element, expect.objectContaining({
+                    saveShortcut: true, autosave: false,
+                }));
+            });
+        }
+
+        it('resubmits a native submit with the button that was clicked', async () => {
+            const element = form();
+            queue.running = false;
+            const button = document.createElement('button');
+            element.append(button);
+            const requestSubmit = vi.spyOn(element, 'requestSubmit').mockImplementation(() => undefined);
+            const land = paste(element);
+            const event = new SubmitEvent('submit', { bubbles: true, cancelable: true, submitter: button });
+            element.dispatchEvent(event);
+            expect(event.defaultPrevented).toBe(true);
+            await land();
+            expect(requestSubmit).toHaveBeenCalledExactlyOnceWith(button);
+        });
+
+        it('waits again for a Block pasted while the save was held for an autosave', async () => {
+            const element = form();
+            special.submit.preDispatch.call(element, makeEvent());
+            const land = paste(element);
+            await jobs.shift()!();
+            expect(replayed).not.toHaveBeenCalled();
+            queue.running = false;
+            await land();
+            expect(replayed).toHaveBeenCalledOnce();
+        });
+
+        it('cancels the save when the Block is refused, and allows a later one', async () => {
+            const element = form();
+            queue.running = false;
+            const land = paste(element);
+            special.submit.preDispatch.call(element, makeEvent());
+            await land(false);
+            expect(replayed).not.toHaveBeenCalled();
+            expect(special.submit.preDispatch.call(element, makeEvent())).toBeUndefined();
+        });
+
+        it('does not submit a slideout closed in the meantime', async () => {
+            const element = form();
+            queue.running = false;
+            const land = paste(element);
+            special.submit.preDispatch.call(element, makeEvent());
+            element.remove();
+            await land();
+            expect(replayed).not.toHaveBeenCalled();
+        });
+
+        it('waits for every field on the page', async () => {
+            const element = form();
+            queue.running = false;
+            const [first, second] = [paste(element, 0), paste(element, 1)];
+            special.submit.preDispatch.call(element, makeEvent());
+            await first();
+            expect(replayed).not.toHaveBeenCalled();
+            await second();
+            expect(replayed).toHaveBeenCalledOnce();
+        });
+
+        it('holds a save shortcut that skips the submit event, including for a second paste', async () => {
+            const element = form();
+            const editor = new ElementEditor([element]);
+            const event = makeEvent({ type: 'keydown' });
+            const land = paste(element, 0);
+            editor.handleSubmit(event);
+            editor.handleSubmit(event);
+            expect(event.preventDefault).toHaveBeenCalled();
+            const landSecond = paste(element, 1);
+            await land();
+            expect(directSave).not.toHaveBeenCalled();
+            await landSecond();
+            expect(directSave).toHaveBeenCalledExactlyOnceWith(editor, event);
+            editor.handleSubmit(event);
+            expect(directSave).toHaveBeenCalledTimes(2);
+        });
+
+        it('tells the author why a save is waiting, then stops waiting', async () => {
+            vi.useFakeTimers();
+            try {
+                const element = form();
+                queue.running = false;
+                paste(element);
+                special.submit.preDispatch.call(element, makeEvent());
+                await vi.advanceTimersByTimeAsync(900);
+                expect(displayNotice).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(200);
+                expect(displayNotice).toHaveBeenCalledExactlyOnceWith('Waiting for a pasted block to finish loading before saving.');
+                expect(replayed).not.toHaveBeenCalled();
+                await vi.advanceTimersByTimeAsync(9_000);
+                expect(replayed).toHaveBeenCalledOnce();
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('does not hold Craft discarding a draft', () => {
+            const element = form();
+            setAction(element, 'elements/delete-draft');
+            void paste(element);
+            expect(special.submit.preDispatch.call(element, makeEvent())).toBeUndefined();
+        });
     });
 
     for (const running of [false, true]) {

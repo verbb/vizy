@@ -46,8 +46,8 @@ const t = (message: string) => window.Craft?.t?.('vizy', message) ?? message;
 const editorFor = (form: HTMLFormElement) => (window.$?.(form).data('elementEditor') as Editor | undefined);
 const stop = (event: CraftSubmitEvent) => { event.preventDefault(); event.stopImmediatePropagation(); };
 
-/** Resolve only actions that publish content through Vizy's guarded save path. */
-export function saveAction(form: HTMLFormElement, event: CraftSubmitEvent): string | null {
+/** The Craft action a submit will run. */
+export function submitAction(form: HTMLFormElement, event: CraftSubmitEvent): string | null {
     const customAction = typeof event.customTrigger?.data === 'function'
         ? event.customTrigger.data('action')
         : undefined;
@@ -55,7 +55,13 @@ export function saveAction(form: HTMLFormElement, event: CraftSubmitEvent): stri
     // does in the request payload.
     const actionInputs = form.querySelectorAll<HTMLInputElement>('input[name="action"]');
     const action = customAction ?? actionInputs.item(actionInputs.length - 1)?.value;
-    return typeof action === 'string' && saveActions.has(action) ? action : null;
+    return typeof action === 'string' ? action : null;
+}
+
+/** Resolve only actions that publish content through Vizy's guarded save path. */
+export function saveAction(form: HTMLFormElement, event: CraftSubmitEvent): string | null {
+    const action = submitAction(form, event);
+    return action !== null && saveActions.has(action) ? action : null;
 }
 
 function notice(form: HTMLFormElement, heading: string, message: string) {

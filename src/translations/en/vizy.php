@@ -193,6 +193,7 @@ return [
   'Vizy found {count, plural, =1{1 value that could not be converted} other{# values that could not be converted}}. Review the affected content, then choose the fields again.' => 'Vizy found {count, plural, =1{1 value that could not be converted} other{# values that could not be converted}}. Review the affected content, then choose the fields again.',
   'Choose different fields' => 'Choose different fields',
   'Layouts to copy' => 'Layouts to copy',
+  'Waiting for a pasted block to finish loading before saving.' => 'Waiting for a pasted block to finish loading before saving.',
   'Will be copied' => 'Will be copied',
   'Will be skipped' => 'Will be skipped',
   'Already up to date' => 'Already up to date',

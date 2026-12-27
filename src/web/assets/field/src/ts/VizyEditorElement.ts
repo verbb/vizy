@@ -139,6 +139,7 @@ export class VizyEditorElement extends HTMLElement {
     #showUploadSuccess = false;
     #generation = 0;
     #submissions = new Map<number, { revision: number; canonical: string }>();
+    #pendingPastes = new Map<Promise<boolean>, () => void>();
     #reconciling = false;
     #destroyed = false;
     #disconnectTimer: number | null = null;
@@ -265,6 +266,20 @@ export class VizyEditorElement extends HTMLElement {
     get isDirty(): boolean {
         if (!this.#editor || !this.#contentTouched) return false;
         return stable(this.#canonicalProjection()) !== this.#persistedBaselineCanonical;
+    }
+
+    /**
+     * Pasted Blocks that aren't in the document yet, because their fields are still
+     * rendering. Resolves to false when any of them was refused.
+     */
+    get pendingPastes(): Promise<boolean> | null {
+        if (!this.#pendingPastes.size) return null;
+        return Promise.all(this.#pendingPastes.keys()).then((inserted) => inserted.every(Boolean));
+    }
+
+    /** Insert pasted Blocks without waiting any longer for their fields. */
+    insertPendingPastes(): void {
+        for (const insertNow of [...this.#pendingPastes.values()]) insertNow();
     }
 
     get fullySaved(): boolean {
@@ -785,6 +800,11 @@ export class VizyEditorElement extends HTMLElement {
                 const discard = () => loader.discardPrefetchedBlocks(items.map((item) => item.blockUid));
                 // A failed render still pastes. open() renders the fields after NodeView construction.
                 return loader.prefetchNewBlocks(items).then(() => discard, () => discard);
+            },
+            pastePending: (inserted: Promise<boolean>, insertNow: () => void) => {
+                this.#pendingPastes.set(inserted, insertNow);
+                const settled = () => this.#pendingPastes.delete(inserted);
+                void inserted.then(settled, settled);
             },
             duplicateBlock: async (uid: string) => {
                 if (!this.#editor) return false;

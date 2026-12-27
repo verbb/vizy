@@ -54,6 +54,7 @@ class VizyAsset extends AssetBundle
                 'Files will finish uploading when you publish this draft.',
                 'Your content is saved, but file uploads are still pending.',
                 'Retry uploads',
+                'Waiting for a pasted block to finish loading before saving.',
                 'Characters: {count}',
                 'Characters: {count} / {limit}',
                 'Words: {count}',

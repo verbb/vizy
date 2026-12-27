@@ -51,6 +51,8 @@ export interface NodeViewServices {
     captureForCopy?: <T>(input: T) => T;
     /** Render pasted Blocks' fields before insertion. Returns nothing when none have fields. */
     prefetchPastedBlocks?: (slice: unknown) => Promise<(() => void) | void> | undefined;
+    /** Track a paste that's waiting for its Blocks' fields, so saves can wait too. */
+    pastePending?: (inserted: Promise<boolean>, insertNow: () => void) => void;
     /**
      * Block ⋯ "Add Block above": one allowed type inserts immediately; several
      * opens the shared insertion list anchored on `invoker`.

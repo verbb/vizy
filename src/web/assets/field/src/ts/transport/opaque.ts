@@ -478,6 +478,11 @@ export const OpaqueClipboard = Extension.create<{
      * a refused insert. Returns nothing when there's nothing to render.
      */
     prefetchPasted?: (slice: OpaqueSliceJson) => Promise<(() => void) | void> | undefined;
+    /**
+     * Reports a paste that's waiting for those fields. Resolves to false when it's
+     * refused. `insertNow` stops waiting and pastes, as a failed render does.
+     */
+    pastePending?: (inserted: Promise<boolean>, insertNow: () => void) => void;
 }>({
     name: 'opaqueClipboard',
     addOptions: () => ({ schemaIdentity: {}, insertableBlockTypeUids: [] }),
@@ -487,6 +492,7 @@ export const OpaqueClipboard = Extension.create<{
         const beforeCopy = this.options.beforeCopy;
         const captureForCopy = this.options.captureForCopy;
         const prefetchPasted = this.options.prefetchPasted;
+        const pastePending = this.options.pastePending;
         const headingLevels = this.options.headingLevels;
         /**
          * Rich text with element links, new-window links or images also goes on
@@ -639,7 +645,7 @@ export const OpaqueClipboard = Extension.create<{
                             return true;
                         }
                         event.preventDefault();
-                        const insert = (discard?: (() => void) | void, pendingId?: number): void => {
+                        const insert = (discard?: (() => void) | void, pendingId?: number): boolean => {
                             try {
                                 const slice = Slice.fromJSON(view.state.schema, json);
                                 const before = view.state.doc;
@@ -654,12 +660,14 @@ export const OpaqueClipboard = Extension.create<{
                                 if (view.state.doc.eq(before)) {
                                     throw new TransportIntegrityError('policyRejected', '$clipboard');
                                 }
+                                return true;
                             } catch (error) {
                                 if (pendingId !== undefined && pendingPasteKey.getState(view.state)?.has(pendingId)) {
                                     view.dispatch(view.state.tr.setMeta(pendingPasteKey, { remove: pendingId }).setMeta('addToHistory', false));
                                 }
                                 discard?.();
                                 reject(error);
+                                return false;
                             }
                         };
                         // As Duplicate does, render the pasted Blocks' fields before they're
@@ -681,15 +689,24 @@ export const OpaqueClipboard = Extension.create<{
                         view.dispatch(view.state.tr
                             .setMeta(pendingPasteKey, { add: [pendingId, view.state.selection.getBookmark()] })
                             .setMeta('addToHistory', false));
-                        void prefetching
-                            .catch(() => undefined)
+                        const rendered = prefetching.catch(() => undefined);
+                        let insertNow!: () => void;
+                        const stopWaiting = new Promise<void>((resolve) => {
+                            insertNow = () => {
+                                // The Block renders its own fields now, so drop these if they arrive.
+                                void rendered.then((discard) => discard?.());
+                                resolve();
+                            };
+                        });
+                        const inserted = Promise.race([rendered, stopWaiting])
                             .then((discard) => {
                                 if (view.isDestroyed) {
                                     discard?.();
-                                    return;
+                                    return true;
                                 }
-                                insert(discard, pendingId);
+                                return insert(discard, pendingId);
                             });
+                        pastePending?.(inserted, insertNow);
                         return true;
                     },
                 },

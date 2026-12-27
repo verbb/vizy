@@ -191,6 +191,18 @@ async function mount(
     await expect(page.locator('.ProseMirror')).toBeVisible();
 }
 
+/**
+ * Pasted Blocks are inserted once their fields have rendered, so a save can't
+ * include them first. Wait for that instead of reading the document straight after.
+ */
+async function waitForPastedBlock(page: import('@playwright/test').Page, sourceUid: string) {
+    await expect.poll(() => page.evaluate((uid) => {
+        const editor = (document.querySelector('vizy-editor') as any).editor;
+        return (editor.getJSON().content ?? [])
+            .some((node: any) => node.type === 'vizyBlock' && node.attrs.blockUid !== uid);
+    }, sourceUid)).toBe(true);
+}
+
 test('preserves embedded CKEditor markup through canonical JSON instead of legacy HTML mutation', async ({ page }) => {
     const ckeditor = '<p><strong>Bold text</strong> and <em>italic text</em>.</p>';
     await mount(page, {
@@ -610,6 +622,76 @@ for (const pasteAsPlainText of [false, true]) {
     });
 }
 
+for (const outcome of ['inserted', 'refused', 'failed', 'never returned'] as const) {
+    test(`a save made while a pasted Block is loading waits for it (${outcome})`, async ({ page }) => {
+        // Craft always has jQuery, which the submit queue needs before it installs.
+        await page.addInitScript(() => {
+            (window as any).$ = Object.assign(
+                () => ({ data: () => undefined, trigger() {} }),
+                { event: { special: {} }, Event: (type: string, properties: object) => ({ type, ...properties }) },
+            );
+        });
+        await mount(page, {
+            type: 'doc', attrs: { schemaVersion: 2 }, content: [
+                leafBlock('moved', { heading: 'Kept heading' }),
+                { type: 'paragraph', content: [{ type: 'text', text: 'Outro' }] },
+            ],
+        }, outcome === 'refused' ? { manifest: {
+            ...editorManifest,
+            field: { ...editorManifest.field, maxBlocks: 1 },
+        } as any } : {});
+        await page.evaluate((outcome) => {
+            const element = document.querySelector('vizy-editor') as any;
+            const state = window as any;
+            const request = state.Craft.sendActionRequest;
+            const held = new Promise<void>((resolve) => { state.__renderFields = resolve; });
+            state.Craft.sendActionRequest = async (...args: unknown[]) => {
+                await held;
+                if (outcome === 'failed') throw new Error('Request failed');
+                return request(...args);
+            };
+            state.__notices = [];
+            state.Craft.cp = { displayNotice: (message: string) => state.__notices.push(message) };
+            state.__saves = [];
+            const form = element.closest('form') as HTMLFormElement;
+            form.addEventListener('submit', (event) => {
+                event.preventDefault();
+                state.__saves.push(new FormData(form).get('fields[body]'));
+            });
+            element.editor.commands.setNodeSelection(0);
+            const data = new DataTransfer();
+            for (const type of [outcome === 'refused' ? 'copy' : 'cut', 'paste']) {
+                if (type === 'paste') element.editor.commands.focus('end');
+                const event = new Event(type, { bubbles: true, cancelable: true });
+                Object.defineProperty(event, 'clipboardData', { value: data });
+                element.editor.view.dom.dispatchEvent(event);
+            }
+            form.requestSubmit();
+        }, outcome);
+
+        const saves = () => page.evaluate(() => (window as any).__saves as string[]);
+        expect(await saves()).toEqual([]);
+        if (outcome === 'never returned') {
+            await expect.poll(() => page.evaluate(() => (window as any).__notices))
+                .toEqual(['Waiting for a pasted block to finish loading before saving.']);
+            expect(await saves()).toEqual([]);
+        } else {
+            await page.evaluate(() => (window as any).__renderFields());
+        }
+        if (outcome === 'refused') {
+            await expect(page.locator('[data-vizy-clipboard-status]')).toContainText('Block limits');
+            expect(await saves()).toEqual([]);
+            // The author has seen the notice, so saving again goes ahead.
+            await page.evaluate(() => document.querySelector('form')!.requestSubmit());
+        }
+        await expect.poll(async () => (await saves()).length, { timeout: 15_000 }).toBe(1);
+        const saved = JSON.parse((await saves())[0]);
+        const blocks = saved.content.filter((node: any) => node.type === 'vizyBlock');
+        expect(blocks).toHaveLength(1);
+        expect(blocks[0].attrs.fieldSlots).toEqual({ heading: 'Kept heading' });
+    });
+}
+
 test('Paste as Plain Text still restores private Vizy Block slices', async ({ page }) => {
     await mount(page, {
         type: 'doc', attrs: { schemaVersion: 2 }, content: [leafBlock('private-plain-text')],
@@ -630,7 +712,6 @@ test('Paste as Plain Text still restores private Vizy Block slices', async ({ pa
         editor.view.dom.dispatchEvent(paste);
         return {
             afterCut,
-            afterPaste: editor.getJSON(),
             plain: data.getData('text/plain'),
             privateSlice: data.getData('application/x-vizy-opaque-slice+json'),
         };
@@ -638,11 +719,14 @@ test('Paste as Plain Text still restores private Vizy Block slices', async ({ pa
     expect(result.afterCut.content ?? []).not.toContainEqual(expect.objectContaining({ type: 'vizyBlock' }));
     expect(result.privateSlice).not.toBe('');
     expect(result.plain).toBe('Vizy content');
-    expect(result.afterPaste.content).toContainEqual(expect.objectContaining({
+    await waitForPastedBlock(page, 'private-plain-text');
+    const afterPaste = await page.evaluate(() => (document.querySelector('vizy-editor') as any).editor.getJSON());
+    expect(afterPaste.content).toContainEqual(expect.objectContaining({
         type: 'vizyBlock',
         attrs: expect.objectContaining({ blockTypeUid: 'type' }),
     }));
-    expect(result.afterPaste.content?.some((node: any) => node.textContent === 'Vizy content')).toBe(false);
+    // The clipboard's plain-text label must not be pasted as well.
+    expect(JSON.stringify(afterPaste)).not.toContain('Vizy content');
 });
 
 test('ordinary text beginning with unsupported uses the native clipboard path', async ({ page }) => {
@@ -1216,9 +1300,9 @@ test('private cross-editor paste regenerates nested authored identities', async 
         editor.commands.setNodeSelection(0);
         editor.view.focus();
         const data = new DataTransfer();
-        let rejection: unknown = null;
+        (window as any).__pasteRejection = null;
         editor.view.dom.addEventListener('vizy-clipboard-rejected', (event: Event) => {
-            rejection = (event as CustomEvent).detail;
+            (window as any).__pasteRejection = (event as CustomEvent).detail;
         }, { once: true });
         const copy = new Event('copy', { bubbles: true, cancelable: true });
         Object.defineProperty(copy, 'clipboardData', { value: data });
@@ -1227,6 +1311,20 @@ test('private cross-editor paste regenerates nested authored identities', async 
         const paste = new Event('paste', { bubbles: true, cancelable: true });
         Object.defineProperty(paste, 'clipboardData', { value: data });
         editor.view.dom.dispatchEvent(paste);
+        return {
+            privateData: data.getData('application/x-vizy-opaque-slice+json'),
+            copyPrevented: copy.defaultPrevented,
+            pastePrevented: paste.defaultPrevented,
+        };
+    });
+    expect(result).toMatchObject({
+        copyPrevented: true,
+        pastePrevented: true,
+    });
+    expect(result.privateData).not.toBe('');
+    await waitForPastedBlock(page, 'source');
+    const pasted = await page.evaluate(() => {
+        const editor = (document.querySelector('vizy-editor') as any).editor;
         // Walk TipTap + Hosted fieldSlots — regenerateAuthoredUids covers both.
         const uids: string[] = [];
         const walk = (value: unknown) => {
@@ -1240,25 +1338,13 @@ test('private cross-editor paste regenerates nested authored identities', async 
             Object.values(record).forEach(walk);
         };
         walk(editor.getJSON());
-        return {
-            uids,
-            privateData: data.getData('application/x-vizy-opaque-slice+json'),
-            copyPrevented: copy.defaultPrevented,
-            pastePrevented: paste.defaultPrevented,
-            document: editor.getJSON(),
-            rejection,
-        };
+        return { uids, rejection: (window as any).__pasteRejection };
     });
-    expect(result).toMatchObject({
-        copyPrevented: true,
-        pastePrevented: true,
-    });
-    expect(result.rejection).toBeNull();
-    expect(result.privateData).not.toBe('');
-    expect(result.uids).toHaveLength(2);
-    expect(result.uids).not.toContain('source');
-    expect(result.uids).not.toContain('nested');
-    expect(new Set(result.uids).size).toBe(2);
+    expect(pasted.rejection).toBeNull();
+    expect(pasted.uids).toHaveLength(2);
+    expect(pasted.uids).not.toContain('source');
+    expect(pasted.uids).not.toContain('nested');
+    expect(new Set(pasted.uids).size).toBe(2);
 });
 
 for (const action of ['copy', 'cut', 'deleteUndo', 'moveUndo'] as const) {
@@ -1336,9 +1422,8 @@ test('stored content at the supported five-level Hosted depth opens, saves and p
         deepest = block.attrs.fieldSlots['placement-nested'];
     }
     expect(deepest.content[0].content[0].text).toBe('Deep content');
-    const pasted = await page.evaluate(() => {
-        const element = window.document.querySelector('vizy-editor') as any;
-        const editor = element.editor;
+    await page.evaluate(() => {
+        const editor = (window.document.querySelector('vizy-editor') as any).editor;
         editor.commands.setNodeSelection(0);
         const data = new DataTransfer();
         for (const action of ['copy', 'paste']) {
@@ -1346,9 +1431,9 @@ test('stored content at the supported five-level Hosted depth opens, saves and p
             Object.defineProperty(event, 'clipboardData', { value: data });
             editor.view.dom.dispatchEvent(event);
         }
-        return JSON.parse(element.flush('serialize'));
     });
-    deepest = pasted;
+    await waitForPastedBlock(page, 'depth-1');
+    deepest = await page.evaluate(() => JSON.parse((window.document.querySelector('vizy-editor') as any).flush('serialize')));
     for (let depth = 1; depth <= 5; depth++) {
         const block = deepest.content.find((node: any) => node.type === 'vizyBlock');
         expect(block.attrs.blockUid).not.toBe(`depth-${depth}`);
@@ -1641,9 +1726,8 @@ test('Block limits remove dead actions and explain a policy-rejected private pas
         return { rootBlocks, nestedBlocks };
     })).toEqual({ rootBlocks: 1, nestedBlocks: 2 });
 
-    const outcome = await page.evaluate(() => {
-        const element = document.querySelector('vizy-editor') as any;
-        const editor = element.editor;
+    await page.evaluate(() => {
+        const editor = (document.querySelector('vizy-editor') as any).editor;
         editor.commands.setTextSelection(1);
         const data = new DataTransfer();
         data.setData('application/x-vizy-opaque-slice+json', JSON.stringify({
@@ -1662,13 +1746,11 @@ test('Block limits remove dead actions and explain a policy-rejected private pas
         const paste = new Event('paste', { bubbles: true, cancelable: true });
         Object.defineProperty(paste, 'clipboardData', { value: data });
         editor.view.dom.dispatchEvent(paste);
-        return {
-            blockCount: editor.getJSON().content.filter((node: any) => node.type === 'vizyBlock').length,
-            notice: element.querySelector('[data-vizy-clipboard-status]')?.textContent ?? '',
-        };
     });
-    expect(outcome.blockCount).toBe(1);
-    expect(outcome.notice).toContain('Block limits');
+    // The insert, and so its refusal, waits for the pasted Block's fields to render.
+    await expect(page.locator('[data-vizy-clipboard-status]')).toContainText('Block limits');
+    expect(await page.evaluate(() => (document.querySelector('vizy-editor') as any).editor.getJSON().content
+        .filter((node: any) => node.type === 'vizyBlock').length)).toBe(1);
 });
 
 test('Block menu Move down changes sibling order and Move up restores it', async ({ page }) => {

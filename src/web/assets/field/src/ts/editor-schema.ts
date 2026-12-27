@@ -125,6 +125,7 @@ export function createEditorExtensions(
             beforeCopy: () => services().flushMountedFields?.(),
             captureForCopy: <T>(input: T): T => services().captureForCopy?.(input) ?? input,
             prefetchPasted: (slice) => services().prefetchPastedBlocks?.(slice),
+            pastePending: (inserted, insertNow) => services().pastePending?.(inserted, insertNow),
         }),
         CopyIdentity.configure({ schemaIdentity: manifest.blockTypes }),
         createBlockMoveDropExtension(manifest),
