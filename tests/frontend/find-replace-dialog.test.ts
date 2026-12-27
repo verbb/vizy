@@ -77,7 +77,12 @@ it.each([{ isComposing: true }, { keyCode: 229 }])('does not navigate results wh
     element.findInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ...composition, bubbles: true, composed: true }));
     expect(editor.storage.findAndReplace.currentIndex).toBe(0);
 
-    element.findInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    const enter = () => element.findInput!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, composed: true }));
+    // The first Enter goes to the highlighted result, and the next one moves on.
+    enter();
+    expect(editor.storage.findAndReplace.currentIndex).toBe(0);
+    expect(editor.state.selection.empty).toBe(false);
+    enter();
     expect(editor.storage.findAndReplace.currentIndex).toBe(1);
 });
 

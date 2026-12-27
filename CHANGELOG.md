@@ -4,7 +4,7 @@
 
 ### Changed
 
-- Updated Plugin Kit to 2.6.1, Tiptap to 3.31.4 and the frontend build toolchain to Vite 8.3.8.
+- Updated Plugin Kit to 2.6.2, Tiptap to 3.35.3 and the frontend build toolchain to Vite 8.4.6.
 
 ### Fixed
 - Fixed list items being output with a paragraph inside them, such as `<li><p>Text</p></li>`, which Vizy 3 output as `<li>Text</li>`. Items with an aligned paragraph, or with other content such as a second paragraph or an image, keep their `<p>` tags. Stored content doesn’t change. Check any CSS that targets `li p`, and any paragraph template or event you rely on inside lists. ([#153](https://github.com/verbb/vizy/issues/153))
