@@ -4,6 +4,7 @@
 
 ### Fixed
 - Fixed waiting Vizy jobs stopping the rest of Craft’s queue while Vizy is disabled. Those jobs now fail instead, and can be retried from the queue manager once Vizy is enabled again.
+- Fixed code that’s deprecated in PHP 8.4 and later.
 
 ## 4.4.0 - 2026-12-28
 

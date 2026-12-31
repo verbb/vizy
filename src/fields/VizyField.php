@@ -471,7 +471,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
         ];
     }
 
-    public function normalizeValue(mixed $value, ElementInterface $element = null): CanonicalVizyDocument
+    public function normalizeValue(mixed $value, ?ElementInterface $element = null): CanonicalVizyDocument
     {
         // Craft's MCP tools set the document a client sent, which can key Block fields by handle.
         // Hosted fields are translated along with the document that contains them.
@@ -509,7 +509,7 @@ class VizyField extends Field implements PreviewableFieldInterface, McpOutputFie
         return $this->normalizeValue($envelope, $element);
     }
 
-    public function serializeValue(mixed $value, ElementInterface $element = null): mixed
+    public function serializeValue(mixed $value, ?ElementInterface $element = null): mixed
     {
         if ($value instanceof CanonicalVizyDocument) {
             return Vizy::$plugin->getDocuments()->serializeValue($value);
