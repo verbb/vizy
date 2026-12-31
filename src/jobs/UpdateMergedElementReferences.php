@@ -39,6 +39,9 @@ class UpdateMergedElementReferences extends BaseJob
 
     public function execute($queue): void
     {
+        // Get this first, so the job always fails while Vizy is disabled and can be retried.
+        $service = Vizy::$plugin->getMergedElementReferences();
+
         // Craft deletes the merged element once the merge succeeds. If it's still live, the merge didn't go ahead (a
         // queue outside the database keeps the job even if the merge rolls back), or it was restored since.
         if ((new Query())->from(Table::ELEMENTS)->where(['id' => $this->mergedElementId, 'dateDeleted' => null])->exists()) {
@@ -47,7 +50,6 @@ class UpdateMergedElementReferences extends BaseJob
             return;
         }
 
-        $service = Vizy::$plugin->getMergedElementReferences();
         $rewrite = $service->createRewrite($this->mergedElementId, $this->prevailingElementId, $this->mergedUid, $this->prevailingUid);
         $maxId = (int)(new Query())->from(Table::ELEMENTS_SITES)->max('id');
         $start = microtime(true);
@@ -82,6 +84,8 @@ class UpdateMergedElementReferences extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return Craft::t('vizy', 'Updating Vizy references to merged elements');
+        // Craft also asks for this just before running the job, where an error would stop the rest of the queue. Vizy’s
+        // translations aren’t available while it’s disabled.
+        return Vizy::$plugin ? Craft::t('vizy', 'Updating Vizy references to merged elements') : 'Updating Vizy references to merged elements';
     }
 }

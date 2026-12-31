@@ -1,6 +1,7 @@
 <?php
 namespace verbb\vizy\elements;
 
+use verbb\vizy\Vizy;
 use verbb\vizy\elements\db\MatrixAnchorQuery;
 use verbb\vizy\helpers\Matrix as MatrixHelper;
 use verbb\vizy\records\MatrixAnchor as MatrixAnchorRecord;
@@ -9,6 +10,7 @@ use Craft;
 use craft\base\Element;
 use craft\base\ElementInterface;
 use craft\elements\User;
+use craft\errors\InvalidPluginException;
 use craft\fields\Matrix;
 use craft\helpers\ElementHelper;
 use craft\models\FieldLayout;
@@ -24,22 +26,24 @@ class MatrixAnchor extends Element
 
     public static function displayName(): string
     {
-        return Craft::t('vizy', 'Vizy Matrix Anchor');
+        // Craft’s own jobs, such as a queued resave, use this in their names, where an error would stop the rest of the queue.
+        // Vizy’s translations aren’t available while it’s disabled.
+        return Vizy::$plugin ? Craft::t('vizy', 'Vizy Matrix Anchor') : 'Vizy Matrix Anchor';
     }
 
     public static function lowerDisplayName(): string
     {
-        return Craft::t('vizy', 'Vizy matrix anchor');
+        return Vizy::$plugin ? Craft::t('vizy', 'Vizy matrix anchor') : 'Vizy matrix anchor';
     }
 
     public static function pluralDisplayName(): string
     {
-        return Craft::t('vizy', 'Vizy Matrix Anchors');
+        return Vizy::$plugin ? Craft::t('vizy', 'Vizy Matrix Anchors') : 'Vizy Matrix Anchors';
     }
 
     public static function pluralLowerDisplayName(): string
     {
-        return Craft::t('vizy', 'Vizy matrix anchors');
+        return Vizy::$plugin ? Craft::t('vizy', 'Vizy matrix anchors') : 'Vizy matrix anchors';
     }
 
     public static function refHandle(): ?string
@@ -87,6 +91,17 @@ class MatrixAnchor extends Element
 
     // Public Methods
     // =========================================================================
+
+    public function setScenario($value): void
+    {
+        // Craft’s resave and propagate jobs set this just before they save each of these. While Vizy is disabled they’d otherwise
+        // finish without doing their work, so this makes them fail instead, and they can be retried.
+        if (!Vizy::$plugin) {
+            throw new InvalidPluginException('vizy', 'Vizy matrix anchors can’t be saved while Vizy is disabled.');
+        }
+
+        parent::setScenario($value);
+    }
 
     public function getUiLabel(): string
     {

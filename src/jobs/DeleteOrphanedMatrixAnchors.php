@@ -37,6 +37,8 @@ class DeleteOrphanedMatrixAnchors extends BaseJob
 
     protected function defaultDescription(): ?string
     {
-        return Craft::t('vizy', 'Deleting left-behind Vizy Matrix rows');
+        // Craft also asks for this just before running the job, where an error would stop the rest of the queue. Vizy’s
+        // translations aren’t available while it’s disabled.
+        return Vizy::$plugin ? Craft::t('vizy', 'Deleting left-behind Vizy Matrix rows') : 'Deleting left-behind Vizy Matrix rows';
     }
 }
